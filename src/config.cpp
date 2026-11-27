@@ -1,6 +1,12 @@
 #include "config.h"
+#include <shlobj.h>
+#include <wctype.h>
+
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 Config g_cfg;
+static void SaveRecentInternal(const std::wstring& ini);
 
 std::wstring IniPath() {
     wchar_t buf[MAX_PATH * 2];
@@ -130,10 +136,24 @@ void LoadConfig() {
     else if (!_wcsicmp(b.c_str(), L"X2")) c.button = BTN_X2;
     else c.button = BTN_MIDDLE;
     c.paused = GetPrivateProfileIntW(L"Settings", L"Paused", 0, ini.c_str()) != 0;
+    ParseHotkey(GetStr(ini, L"Settings", L"Hotkey"), c.hkMods, c.hkVk);
+    c.enable = 0;
+    if (GetPrivateProfileIntW(L"Settings", L"EnableExplorer", 1, ini.c_str())) c.enable |= EN_EXPLORER;
+    if (GetPrivateProfileIntW(L"Settings", L"EnableTotalCommander", 1, ini.c_str())) c.enable |= EN_TC;
+    if (GetPrivateProfileIntW(L"Settings", L"EnableDialogs", 1, ini.c_str())) c.enable |= EN_DIALOGS;
+    c.outside = GetPrivateProfileIntW(L"Settings", L"OpenOutsideFolderWindows", 0, ini.c_str()) != 0;
+    c.startWithWindows = GetPrivateProfileIntW(L"Settings", L"StartWithWindows", 0, ini.c_str()) != 0;
+    c.excluded = GetStr(ini, L"Settings", L"Excluded");
 
     c.menu = ReadMenuSection(ini, L"Menu", false);
+    for (int i = 1; i <= MAX_RECENT; i++) {
+        std::wstring r = GetStr(ini, L"Recent", std::to_wstring(i));
+        if (r.empty()) break;
+        c.recent.push_back(r);
+    }
     g_cfg = std::move(c);
     if (!existed) SaveConfig();
+    g_iniStamp = IniStamp();
 }
 
 static void FlattenMenu(const std::vector<Node>& v, std::wstring& sec, int& n) {
@@ -166,6 +186,13 @@ void SaveConfig() {
     const wchar_t* b = g_cfg.button == BTN_X1 ? L"X1" : g_cfg.button == BTN_X2 ? L"X2" : L"Middle";
     WritePrivateProfileStringW(L"Settings", L"TriggerButton", b, ini.c_str());
     WritePrivateProfileStringW(L"Settings", L"Paused", g_cfg.paused ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"Hotkey", FormatHotkey(g_cfg.hkMods, g_cfg.hkVk).c_str(), ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"EnableExplorer", (g_cfg.enable & EN_EXPLORER) ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"EnableTotalCommander", (g_cfg.enable & EN_TC) ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"EnableDialogs", (g_cfg.enable & EN_DIALOGS) ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"OpenOutsideFolderWindows", g_cfg.outside ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"StartWithWindows", g_cfg.startWithWindows ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"Excluded", g_cfg.excluded.c_str(), ini.c_str());
 
     std::wstring sec;
     int n = 0;
@@ -173,4 +200,152 @@ void SaveConfig() {
     sec.push_back(L'\0');   // double terminator
     if (sec.size() == 1) sec.push_back(L'\0');
     WritePrivateProfileSectionW(L"Menu", sec.c_str(), ini.c_str());
+    SaveRecentInternal(ini);
+    g_iniStamp = IniStamp();
+}
+
+static void SaveRecentInternal(const std::wstring& ini) {
+    std::wstring sec;
+    for (size_t i = 0; i < g_cfg.recent.size() && i < (size_t)MAX_RECENT; i++) {
+        sec += std::to_wstring(i + 1) + L"=" + g_cfg.recent[i];
+        sec.push_back(L'\0');
+    }
+    sec.push_back(L'\0');
+    if (sec.size() == 1) sec.push_back(L'\0');
+    WritePrivateProfileSectionW(L"Recent", sec.c_str(), ini.c_str());
+}
+
+void SaveRecent() {
+    std::wstring ini = IniPath();
+    EnsureIni(ini);
+    SaveRecentInternal(ini);
+    g_iniStamp = IniStamp();
+}
+
+void AddRecent(const std::wstring& rawPath) {
+    std::wstring norm = NormalizePath(rawPath);
+    for (size_t i = 0; i < g_cfg.recent.size();) {
+        if (!_wcsicmp(NormalizePath(g_cfg.recent[i]).c_str(), norm.c_str())) g_cfg.recent.erase(g_cfg.recent.begin() + i);
+        else i++;
+    }
+    g_cfg.recent.insert(g_cfg.recent.begin(), rawPath);
+    if (g_cfg.recent.size() > (size_t)MAX_RECENT) g_cfg.recent.resize(MAX_RECENT);
+    SaveRecent();
+}
+
+// ---------------------------------------------------------------- paths
+
+std::wstring ExeDrive() {
+    wchar_t buf[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(nullptr, buf, ARRAYSIZE(buf));
+    std::wstring p(buf, n);
+    if (p.size() >= 2 && p[1] == L':') return p.substr(0, 2);
+    return L"";
+}
+
+static bool KnownFolder(const wchar_t* name, REFKNOWNFOLDERID id, const std::wstring& path, std::wstring& out) {
+    if (_wcsicmp(path.c_str(), name) != 0) return false;
+    PWSTR p = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) {
+        out = p;
+        CoTaskMemFree(p);
+        return true;
+    }
+    return false;
+}
+
+std::wstring ExpandPath(const std::wstring& raw) {
+    std::wstring s = raw;
+    // %HD_DRIVE% -> drive of the exe
+    const std::wstring tag = L"%HD_DRIVE%";
+    std::wstring drive = ExeDrive();
+    for (size_t i = 0; i + tag.size() <= s.size();) {
+        if (!_wcsnicmp(s.c_str() + i, tag.c_str(), tag.size())) {
+            s.replace(i, tag.size(), drive);
+            i += drive.size();
+        } else {
+            i++;
+        }
+    }
+
+    std::wstring out;
+    if (KnownFolder(L"shell:Desktop", FOLDERID_Desktop, s, out) ||
+        KnownFolder(L"shell:Personal", FOLDERID_Documents, s, out) ||
+        KnownFolder(L"shell:Downloads", FOLDERID_Downloads, s, out))
+        return out;
+
+    if (s.find(L'%') != std::wstring::npos) {
+        DWORD n = ExpandEnvironmentStringsW(s.c_str(), nullptr, 0);
+        if (n > 1) {
+            std::wstring e(n, L'\0');
+            ExpandEnvironmentStringsW(s.c_str(), &e[0], n);
+            e.resize(n - 1);
+            s = e;
+        }
+    }
+    return s;
+}
+
+std::wstring NormalizePath(const std::wstring& raw) {
+    std::wstring s = ExpandPath(raw);
+    while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+    return s;
+}
+
+// ---------------------------------------------------------------- hotkey text
+
+std::wstring FormatHotkey(unsigned mods, unsigned vk) {
+    if (!vk) return L"";
+    std::wstring s = mods ? ModsToString(mods) + L"+" : L"";
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) s.push_back((wchar_t)vk);
+    else if (vk >= VK_F1 && vk <= VK_F24) s += L"F" + std::to_wstring(vk - VK_F1 + 1);
+    else {
+        wchar_t b[16];
+        swprintf_s(b, L"VK%02X", vk);
+        s += b;
+    }
+    return s;
+}
+
+void ParseHotkey(const std::wstring& s, unsigned& mods, unsigned& vk) {
+    mods = 0;
+    vk = 0;
+    if (s.empty()) return;
+    size_t i = 0;
+    std::wstring last;
+    std::wstring modPart;
+    while (i <= s.size()) {
+        size_t j = s.find(L'+', i);
+        if (j == std::wstring::npos) j = s.size();
+        std::wstring t = s.substr(i, j - i);
+        if (j == s.size()) last = t;
+        else modPart += t + L"+";
+        i = j + 1;
+    }
+    mods = ParseMods(modPart);
+    if (last.empty()) {
+        mods = 0;
+        return;
+    }
+    if (last.size() == 1) {
+        wchar_t c = (wchar_t)towupper(last[0]);
+        if ((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9')) vk = c;
+    } else if ((last[0] == L'F' || last[0] == L'f') && last.size() <= 3) {
+        int n = _wtoi(last.c_str() + 1);
+        if (n >= 1 && n <= 24) vk = VK_F1 + n - 1;
+    } else if (last.size() == 4 && !_wcsnicmp(last.c_str(), L"VK", 2)) {
+        vk = (unsigned)wcstoul(last.c_str() + 2, nullptr, 16);
+    }
+    if (!vk) mods = 0;
+}
+
+// ---------------------------------------------------------------- change detection
+
+ULONGLONG g_iniStamp = 0;
+
+ULONGLONG IniStamp() {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExW(IniPath().c_str(), GetFileExInfoStandard, &d)) return 0;
+    return (((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime) ^
+           ((ULONGLONG)d.nFileSizeLow << 1);
 }

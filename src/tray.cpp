@@ -13,7 +13,8 @@ static void Fill(NOTIFYICONDATAW& nid, HWND hwnd) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_HD_TRAY;
     nid.hIcon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+                                  GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()),
+                                  GetSystemMetricsForDpi(SM_CYSMICON, GetDpiForSystem()), 0);
     wcscpy_s(nid.szTip, g_cfg.paused ? L"Hotline Directory (paused)" : L"Hotline Directory");
 }
 

@@ -1,6 +1,8 @@
 #include "settings.h"
 #include "config.h"
 #include "hook.h"
+#include "app.h"
+#include "theme.h"
 #include "resource.h"
 #include <commctrl.h>
 #include <uxtheme.h>
@@ -19,7 +21,9 @@
 
 enum {
     IDC_TREE = 100, IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_EDITB, IDC_REMOVE, IDC_UP, IDC_DOWN,
-    IDC_IMPORT, IDC_GROUP, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_BTNLBL, IDC_BTNCOMBO, IDC_APPLY
+    IDC_IMPORT, IDC_GROUP, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_BTNLBL, IDC_BTNCOMBO, IDC_APPLY,
+    IDC_GROUP2, IDC_HKLBL, IDC_HOTKEY, IDC_HKCLEAR, IDC_HKHINT,
+    IDC_GROUP3, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP, IDC_EXCLLBL, IDC_EXCL
 };
 
 struct ND {   // payload of every tree item
@@ -163,6 +167,15 @@ static std::wstring GetText(HWND h) {
     return s;
 }
 
+struct SpecialFolder { const wchar_t* name; const wchar_t* path; };
+static const SpecialFolder kSpecial[] = {
+    { L"Desktop", L"shell:Desktop" },
+    { L"Documents", L"shell:Personal" },
+    { L"Downloads", L"shell:Downloads" },
+    { L"This PC", L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}" },
+    { L"Recycle Bin", L"::{645FF040-5081-101B-9F08-00AA002F954E}" },
+};
+
 static INT_PTR CALLBACK EditProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_INITDIALOG: {
@@ -171,12 +184,25 @@ static INT_PTR CALLBACK EditProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowTextW(dlg, p->title);
         SetDlgItemTextW(dlg, IDC_NAME, p->nd->name.c_str());
         SetDlgItemTextW(dlg, IDC_PATH, p->nd->path.c_str());
+        HWND cb = GetDlgItem(dlg, IDC_SPECIAL);
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"(insert special folder...)");
+        for (const SpecialFolder& s : kSpecial) SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)s.name);
+        SendMessageW(cb, CB_SETCURSEL, 0, 0);
         if (p->nameOnly) {
-            for (int id : { IDC_LBL_PATH, IDC_PATH, IDC_BROWSE }) ShowWindow(GetDlgItem(dlg, id), SW_HIDE);
+            for (int id : { IDC_LBL_PATH, IDC_PATH, IDC_BROWSE, IDC_LBL_SPECIAL, IDC_SPECIAL })
+                ShowWindow(GetDlgItem(dlg, id), SW_HIDE);
         }
         return TRUE;
     }
     case WM_COMMAND:
+        if (LOWORD(wp) == IDC_SPECIAL && HIWORD(wp) == CBN_SELCHANGE) {
+            int i = (int)SendDlgItemMessageW(dlg, IDC_SPECIAL, CB_GETCURSEL, 0, 0) - 1;
+            if (i >= 0 && i < (int)ARRAYSIZE(kSpecial)) {
+                SetDlgItemTextW(dlg, IDC_PATH, kSpecial[i].path);
+                if (GetText(GetDlgItem(dlg, IDC_NAME)).empty()) SetDlgItemTextW(dlg, IDC_NAME, kSpecial[i].name);
+            }
+            return TRUE;
+        }
         switch (LOWORD(wp)) {
         case IDC_BROWSE: {
             std::wstring folder;
@@ -355,21 +381,75 @@ static void DoImport() {
     FillTree(nullptr, items);
 }
 
+// Hotkey control <-> config conversion (the control cannot hold the Win key).
+static void ReadHotkeyControl(unsigned& mods, unsigned& vk) {
+    LRESULT v = SendDlgItemMessageW(g_hw, IDC_HOTKEY, HKM_GETHOTKEY, 0, 0);
+    vk = LOBYTE(v);
+    BYTE hm = HIBYTE(v);
+    mods = 0;
+    if (hm & HOTKEYF_CONTROL) mods |= MODF_CTRL;
+    if (hm & HOTKEYF_ALT) mods |= MODF_ALT;
+    if (hm & HOTKEYF_SHIFT) mods |= MODF_SHIFT;
+    if (!vk) mods = 0;
+}
+
+static void WriteHotkeyControl(unsigned mods, unsigned vk) {
+    BYTE hm = 0;
+    if (mods & MODF_CTRL) hm |= HOTKEYF_CONTROL;
+    if (mods & MODF_ALT) hm |= HOTKEYF_ALT;
+    if (mods & MODF_SHIFT) hm |= HOTKEYF_SHIFT;
+    SendDlgItemMessageW(g_hw, IDC_HOTKEY, HKM_SETHOTKEY, MAKEWORD(vk, hm), 0);
+}
+
+static bool Checked(int id) { return IsDlgButtonChecked(g_hw, id) == BST_CHECKED; }
+
+static void LoadControls() {
+    CheckDlgButton(g_hw, IDC_CTRL, (g_cfg.mods & MODF_CTRL) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_ALT, (g_cfg.mods & MODF_ALT) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_SHIFT, (g_cfg.mods & MODF_SHIFT) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_WIN, (g_cfg.mods & MODF_WIN) ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(g_hw, IDC_BTNCOMBO, CB_SETCURSEL, g_cfg.button, 0);
+    WriteHotkeyControl(g_cfg.hkMods, g_cfg.hkVk);
+    CheckDlgButton(g_hw, IDC_EN_EXPL, (g_cfg.enable & EN_EXPLORER) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_EN_TC, (g_cfg.enable & EN_TC) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_EN_DLG, (g_cfg.enable & EN_DIALOGS) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_OUTSIDE, g_cfg.outside ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_STARTUP, g_cfg.startWithWindows ? BST_CHECKED : BST_UNCHECKED);
+    SetDlgItemTextW(g_hw, IDC_EXCL, g_cfg.excluded.c_str());
+}
+
 static bool DoApply() {
     unsigned mods = 0;
-    if (IsDlgButtonChecked(g_hw, IDC_CTRL)) mods |= MODF_CTRL;
-    if (IsDlgButtonChecked(g_hw, IDC_ALT)) mods |= MODF_ALT;
-    if (IsDlgButtonChecked(g_hw, IDC_SHIFT)) mods |= MODF_SHIFT;
-    if (IsDlgButtonChecked(g_hw, IDC_WIN)) mods |= MODF_WIN;
+    if (Checked(IDC_CTRL)) mods |= MODF_CTRL;
+    if (Checked(IDC_ALT)) mods |= MODF_ALT;
+    if (Checked(IDC_SHIFT)) mods |= MODF_SHIFT;
+    if (Checked(IDC_WIN)) mods |= MODF_WIN;
     int sel = (int)SendDlgItemMessageW(g_hw, IDC_BTNCOMBO, CB_GETCURSEL, 0, 0);
+
+    unsigned hkMods, hkVk;
+    ReadHotkeyControl(hkMods, hkVk);
+    if (hkVk == 'D' && hkMods == MODF_CTRL) {
+        if (MessageBoxW(g_hw, L"Ctrl+D is used by File Explorer for \"delete\". Use it as hotkey anyway?",
+                        L"Hotline Directory", MB_YESNO | MB_ICONWARNING) != IDYES)
+            return false;
+    }
 
     Config& c = g_cfg;
     c.mods = mods;
     c.button = sel < 0 ? BTN_MIDDLE : sel;
+    c.hkMods = hkMods;
+    c.hkVk = hkVk;
+    c.enable = (Checked(IDC_EN_EXPL) ? EN_EXPLORER : 0) | (Checked(IDC_EN_TC) ? EN_TC : 0) |
+               (Checked(IDC_EN_DLG) ? EN_DIALOGS : 0);
+    c.outside = Checked(IDC_OUTSIDE);
+    c.startWithWindows = Checked(IDC_STARTUP);
+    c.excluded = GetText(GetDlgItem(g_hw, IDC_EXCL));
     c.menu.clear();
     ReadTree(nullptr, c.menu);
     SaveConfig();
-    HookSetTrigger(c.mods, c.button);
+    if (!AppApplyConfig())
+        MessageBoxW(g_hw, L"The keyboard hotkey could not be registered. It is probably used by another program.",
+                    L"Hotline Directory", MB_ICONWARNING);
     return true;
 }
 
@@ -502,9 +582,35 @@ static void Layout() {
     place(IDCANCEL, x, by, okw, bh); x -= okw + gap;
     place(IDOK, x, by, okw, bh);
 
+    // behavior group
+    int g3h = S(138);
+    int g3y = by - m - g3h;
+    place(IDC_GROUP3, m, g3y, W - 2 * m, g3h);
+    int rx = m + S(12), ry = g3y + S(24), rh = S(22), gw = W - 2 * m - S(24);
+    place(IDC_EN_EXPL, rx, ry, S(150), rh);
+    place(IDC_EN_TC, rx + S(160), ry, S(150), rh);
+    place(IDC_EN_DLG, rx + S(320), ry, S(170), rh);
+    ry += S(26);
+    place(IDC_OUTSIDE, rx, ry, gw, rh);
+    ry += S(26);
+    place(IDC_STARTUP, rx, ry, gw, rh);
+    ry += S(28);
+    place(IDC_EXCLLBL, rx, ry + S(3), S(190), rh);
+    place(IDC_EXCL, rx + S(195), ry, gw - S(195), S(23));
+
+    // hotkey group
+    int g2h = S(60);
+    int g2y = g3y - m - g2h;
+    place(IDC_GROUP2, m, g2y, W - 2 * m, g2h);
+    int hy = g2y + S(25);
+    place(IDC_HKLBL, rx, hy + S(3), S(120), rh);
+    place(IDC_HOTKEY, rx + S(125), hy, S(200), S(23));
+    place(IDC_HKCLEAR, rx + S(335), hy - S(1), S(70), S(25));
+    place(IDC_HKHINT, rx + S(415), hy + S(3), gw - S(415), rh);
+
     // trigger group
     int gh = S(62);
-    int gy = by - m - gh;
+    int gy = g2y - m - gh;
     place(IDC_GROUP, m, gy, W - 2 * m, gh);
     int cy = gy + S(26), cw = S(58), ch = S(22);
     int cx = m + S(12);
@@ -555,17 +661,176 @@ static void CreateControls() {
     SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"X1 (back)");
     SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"X2 (forward)");
 
+    Child(L"BUTTON", L"Keyboard hotkey (optional, off by default)", BS_GROUPBOX, IDC_GROUP2);
+    Child(L"STATIC", L"Hotkey:", SS_LEFT, IDC_HKLBL);
+    HWND hk = Child(HOTKEY_CLASSW, L"", tab, IDC_HOTKEY, WS_EX_CLIENTEDGE);
+    SendMessageW(hk, HKM_SETRULES, HKCOMB_NONE | HKCOMB_S, MAKELPARAM(HOTKEYF_CONTROL | HOTKEYF_ALT, 0));
+    Child(L"BUTTON", L"Clear", tab | BS_PUSHBUTTON, IDC_HKCLEAR);
+    Child(L"STATIC", L"Acts on the active window.", SS_LEFT, IDC_HKHINT);
+
+    Child(L"BUTTON", L"Behavior", BS_GROUPBOX, IDC_GROUP3);
+    Child(L"BUTTON", L"File Explorer", tab | BS_AUTOCHECKBOX, IDC_EN_EXPL);
+    Child(L"BUTTON", L"Total Commander", tab | BS_AUTOCHECKBOX, IDC_EN_TC);
+    Child(L"BUTTON", L"Open/Save dialogs", tab | BS_AUTOCHECKBOX, IDC_EN_DLG);
+    Child(L"BUTTON", L"When not over a folder window, open the chosen folder in a new Explorer window",
+          tab | BS_AUTOCHECKBOX, IDC_OUTSIDE);
+    Child(L"BUTTON", L"Start with Windows", tab | BS_AUTOCHECKBOX, IDC_STARTUP);
+    Child(L"STATIC", L"Excluded processes (name.exe; ...):", SS_LEFT, IDC_EXCLLBL);
+    Child(L"EDIT", L"", tab | ES_AUTOHSCROLL, IDC_EXCL, WS_EX_CLIENTEDGE);
+
     Child(L"BUTTON", L"OK", tab | BS_DEFPUSHBUTTON, IDOK);
     Child(L"BUTTON", L"Cancel", tab | BS_PUSHBUTTON, IDCANCEL);
     Child(L"BUTTON", L"Apply", tab | BS_PUSHBUTTON, IDC_APPLY);
 
     // load model into the controls
     FillTree(nullptr, g_cfg.menu);
-    CheckDlgButton(g_hw, IDC_CTRL, (g_cfg.mods & MODF_CTRL) ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hw, IDC_ALT, (g_cfg.mods & MODF_ALT) ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hw, IDC_SHIFT, (g_cfg.mods & MODF_SHIFT) ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hw, IDC_WIN, (g_cfg.mods & MODF_WIN) ? BST_CHECKED : BST_UNCHECKED);
-    SendMessageW(cb, CB_SETCURSEL, g_cfg.button, 0);
+    LoadControls();
+}
+
+// ------------------------------------------------------------------ dark mode
+
+static bool g_dark = false;
+static HBRUSH g_brBack = nullptr, g_brEdit = nullptr;
+static const COLORREF DARK_BACK = RGB(32, 32, 32), DARK_EDIT = RGB(48, 48, 48), DARK_TEXT = RGB(235, 235, 235);
+
+static void ApplyTheme() {
+    if (!g_hw) return;
+    g_dark = ThemeIsDark();
+    ThemeApplyTitleBar(g_hw);
+    if (g_brBack) DeleteObject(g_brBack);
+    if (g_brEdit) DeleteObject(g_brEdit);
+    g_brBack = CreateSolidBrush(DARK_BACK);
+    g_brEdit = CreateSolidBrush(DARK_EDIT);
+
+    const wchar_t* push = g_dark ? L"DarkMode_Explorer" : nullptr;
+    const wchar_t* field = g_dark ? L"DarkMode_CFD" : nullptr;
+    for (int id : std::initializer_list<int>{ IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_EDITB, IDC_REMOVE, IDC_UP, IDC_DOWN,
+                                              IDC_IMPORT, IDC_APPLY, IDOK, IDCANCEL, IDC_HKCLEAR })
+        SetWindowTheme(GetDlgItem(g_hw, id), push, nullptr);
+    // Check boxes and group boxes: classic drawing in dark mode, so WM_CTLCOLORSTATIC can set the text color.
+    for (int id : { IDC_GROUP, IDC_GROUP2, IDC_GROUP3, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_EN_EXPL, IDC_EN_TC,
+                    IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP }) {
+        if (g_dark) SetWindowTheme(GetDlgItem(g_hw, id), L"", L"");
+        else SetWindowTheme(GetDlgItem(g_hw, id), nullptr, nullptr);
+    }
+    for (int id : { IDC_BTNCOMBO, IDC_EXCL, IDC_HOTKEY })
+        SetWindowTheme(GetDlgItem(g_hw, id), field, nullptr);
+    SetWindowTheme(g_tree, g_dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    TreeView_SetBkColor(g_tree, g_dark ? DARK_EDIT : (COLORREF)-1);
+    TreeView_SetTextColor(g_tree, g_dark ? DARK_TEXT : (COLORREF)-1);
+    TreeView_SetLineColor(g_tree, g_dark ? RGB(110, 110, 110) : (COLORREF)-1);
+    RedrawWindow(g_hw, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+void SettingsThemeChanged() { ApplyTheme(); }
+
+void SettingsRefresh() {
+    if (!g_hw) return;
+    TreeView_DeleteAllItems(g_tree);
+    FillTree(nullptr, g_cfg.menu);
+    LoadControls();
+}
+
+// ------------------------------------------------------------------ "Add current folder" / "Remove current folder"
+
+struct AddParam {
+    std::wstring folder, name;
+    std::vector<std::wstring> labels;
+    std::vector<std::vector<int>> idx;   // index path to each submenu; empty = top level
+    int sel = 0;
+};
+
+static void CollectSubmenus(const std::vector<Node>& v, std::vector<int>& cur, const std::wstring& prefix, AddParam& p) {
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i].kind != Node::Submenu) continue;
+        cur.push_back((int)i);
+        std::wstring label = prefix.empty() ? v[i].name : prefix + L" > " + v[i].name;
+        p.labels.push_back(label);
+        p.idx.push_back(cur);
+        CollectSubmenus(v[i].kids, cur, label, p);
+        cur.pop_back();
+    }
+}
+
+static INT_PTR CALLBACK AddProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_INITDIALOG: {
+        AddParam* p = (AddParam*)lp;
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        SetDlgItemTextW(dlg, IDC_NAME, p->name.c_str());
+        HWND cb = GetDlgItem(dlg, IDC_SUBMENU);
+        SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"(top level)");
+        for (const std::wstring& l : p->labels) SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)l.c_str());
+        SendMessageW(cb, CB_SETCURSEL, 0, 0);
+        SendDlgItemMessageW(dlg, IDC_NAME, EM_SETSEL, 0, -1);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            AddParam* p = (AddParam*)GetWindowLongPtrW(dlg, DWLP_USER);
+            std::wstring name = GetText(GetDlgItem(dlg, IDC_NAME));
+            if (name.empty() || name[0] == L'-') {
+                MessageBoxW(dlg, L"Please enter a name (it cannot start with '-').", L"Hotline Directory",
+                            MB_ICONINFORMATION);
+                return TRUE;
+            }
+            p->name = name;
+            p->sel = (int)SendDlgItemMessageW(dlg, IDC_SUBMENU, CB_GETCURSEL, 0, 0);
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+void AddCurrentFolderDialog(const std::wstring& folder) {
+    if (folder.empty()) return;
+    AddParam p;
+    p.folder = folder;
+    std::wstring leaf = folder;
+    while (leaf.size() > 3 && leaf.back() == L'\\') leaf.pop_back();
+    size_t s = leaf.find_last_of(L'\\');
+    p.name = (s != std::wstring::npos && s + 1 < leaf.size()) ? leaf.substr(s + 1) : leaf;
+    std::vector<int> cur;
+    CollectSubmenus(g_cfg.menu, cur, L"", p);
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_ADD), nullptr, AddProc, (LPARAM)&p) != IDOK)
+        return;
+
+    std::vector<Node>* dst = &g_cfg.menu;
+    if (p.sel > 0 && (size_t)p.sel <= p.idx.size()) {
+        for (int i : p.idx[p.sel - 1]) dst = &(*dst)[i].kids;
+    }
+    Node n;
+    n.kind = Node::Folder;
+    n.name = p.name;
+    n.path = folder;
+    dst->push_back(std::move(n));
+    SaveConfig();
+    SettingsRefresh();
+}
+
+static bool RemoveFrom(std::vector<Node>& v, const std::wstring& norm) {
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i].kind == Node::Folder && !v[i].path.empty() &&
+            !_wcsicmp(NormalizePath(v[i].path).c_str(), norm.c_str())) {
+            v.erase(v.begin() + i);
+            return true;
+        }
+        if (v[i].kind == Node::Submenu && RemoveFrom(v[i].kids, norm)) return true;
+    }
+    return false;
+}
+
+void RemoveCurrentFolder(const std::wstring& folder) {
+    if (folder.empty()) return;
+    if (RemoveFrom(g_cfg.menu, NormalizePath(folder))) {
+        SaveConfig();
+        SettingsRefresh();
+    }
 }
 
 static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -576,16 +841,37 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         CreateControls();
         ApplyFont();
         Layout();
+        ApplyTheme();
         return 0;
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) Layout();
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO* mm = (MINMAXINFO*)lp;
-        mm->ptMinTrackSize.x = S(560);
-        mm->ptMinTrackSize.y = S(420);
+        mm->ptMinTrackSize.x = S(620);
+        mm->ptMinTrackSize.y = S(640);
         return 0;
     }
+    case WM_ERASEBKGND:
+        if (g_dark) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect((HDC)wp, &rc, g_brBack);
+            return 1;
+        }
+        break;
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (g_dark) {
+            HDC dc = (HDC)wp;
+            bool field = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX;
+            SetTextColor(dc, DARK_TEXT);
+            SetBkColor(dc, field ? DARK_EDIT : DARK_BACK);
+            return (LRESULT)(field ? g_brEdit : g_brBack);
+        }
+        break;
     case WM_DPICHANGED: {
         g_dpi = HIWORD(wp);
         const RECT* r = (const RECT*)lp;
@@ -605,8 +891,11 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case IDC_UP: DoMoveUp(); break;
         case IDC_DOWN: DoMoveDown(); break;
         case IDC_IMPORT: DoImport(); break;
+        case IDC_HKCLEAR: SendDlgItemMessageW(hwnd, IDC_HOTKEY, HKM_SETHOTKEY, 0, 0); break;
         case IDC_APPLY: DoApply(); break;
-        case IDOK: DoApply(); DestroyWindow(hwnd); break;
+        case IDOK:
+            if (DoApply()) DestroyWindow(hwnd);
+            break;
         case IDCANCEL:
             if (g_drag) { POINT p = {}; EndDrag(false, p); }   // Esc cancels a drag first
             else DestroyWindow(hwnd);
@@ -657,6 +946,8 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
     case WM_DESTROY:
         if (g_font) { DeleteObject(g_font); g_font = nullptr; }
+        if (g_brBack) { DeleteObject(g_brBack); g_brBack = nullptr; }
+        if (g_brEdit) { DeleteObject(g_brEdit); g_brEdit = nullptr; }
         g_hw = g_tree = nullptr;
         return 0;
     }
@@ -686,7 +977,7 @@ void SettingsShow() {
         reg = true;
     }
     int dpi = GetDpiForSystem();
-    int w = MulDiv(680, dpi, 96), h = MulDiv(540, dpi, 96);
+    int w = MulDiv(700, dpi, 96), h = MulDiv(760, dpi, 96);
     HWND hw = CreateWindowExW(WS_EX_CONTROLPARENT, L"HotlineDirectorySettings", L"Hotline Directory - Settings",
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                               nullptr, nullptr, hi, nullptr);

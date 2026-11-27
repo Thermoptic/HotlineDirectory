@@ -4,6 +4,10 @@
 #include <exdisp.h>
 #include <servprov.h>
 #include <shlguid.h>
+#include <shlwapi.h>
+#include <vector>
+
+#pragma comment(lib, "shlwapi.lib")
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
@@ -92,7 +96,9 @@ TargetKind ClassifyWindow(HWND root) {
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-static bool NavExplorer(HWND root, const std::wstring& path) {
+// Finds the browser object of the active tab of an Explorer window.
+// On success returns wb (AddRef'd) and, if available, sb (AddRef'd, may be null).
+static bool FindBrowser(HWND root, IWebBrowser2** wbOut, IShellBrowser** sbOut) {
     IShellWindows* sw = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&sw))) || !sw)
         return false;
@@ -136,9 +142,26 @@ static bool NavExplorer(HWND root, const std::wstring& path) {
     }
     sw->Release();
 
-    IWebBrowser2* wb = best ? best : first;
+    if (best) {
+        SafeRelease(first);
+        *wbOut = best;
+        *sbOut = bestSb;
+        return true;
+    }
+    if (first) {
+        *wbOut = first;
+        *sbOut = nullptr;
+        return true;
+    }
+    return false;
+}
+
+static bool NavExplorer(HWND root, const std::wstring& path) {
+    IWebBrowser2* wb = nullptr;
+    IShellBrowser* bestSb = nullptr;
+    if (!FindBrowser(root, &wb, &bestSb)) return false;
     bool ok = false;
-    if (wb) {
+    {
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (bestSb && SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
             ok = SUCCEEDED(bestSb->BrowseObject(pidl, SBSP_SAMEBROWSER | SBSP_ABSOLUTE));
@@ -156,9 +179,25 @@ static bool NavExplorer(HWND root, const std::wstring& path) {
         }
     }
     SafeRelease(bestSb);
-    SafeRelease(best);
-    SafeRelease(first);
+    SafeRelease(wb);
     return ok;
+}
+
+static std::wstring FolderExplorer(HWND root) {
+    IWebBrowser2* wb = nullptr;
+    IShellBrowser* sb = nullptr;
+    if (!FindBrowser(root, &wb, &sb)) return L"";
+    std::wstring out;
+    BSTR url = nullptr;
+    if (SUCCEEDED(wb->get_LocationURL(&url)) && url) {
+        wchar_t path[MAX_PATH * 2];
+        DWORD n = ARRAYSIZE(path);
+        if (SUCCEEDED(PathCreateFromUrlW(url, path, &n, 0))) out = path;
+        SysFreeString(url);
+    }
+    SafeRelease(sb);
+    SafeRelease(wb);
+    return out;
 }
 
 // ---------------------------------------------------------------- Total Commander
@@ -252,6 +291,88 @@ static bool NavDialog(HWND root, const std::wstring& path) {
     if (IsWindow(edit))
         SendMessageTimeoutW(edit, WM_SETTEXT, 0, (LPARAM)saved.c_str(), SMTO_ABORTIFHUNG, 2000, &r);
     return sent;
+}
+
+// ---------------------------------------------------------------- current folder
+
+static std::wstring WndText(HWND h) {
+    wchar_t b[1024] = {};
+    DWORD_PTR r = 0;
+    SendMessageTimeoutW(h, WM_GETTEXT, ARRAYSIZE(b), (LPARAM)b, SMTO_ABORTIFHUNG, 300, &r);
+    return b;
+}
+
+struct TcPanels { std::vector<HWND> paths; };
+
+static BOOL CALLBACK TcPanelProc(HWND h, LPARAM lp) {
+    if (ClassIs(h, L"TPathPanel") && IsWindowVisible(h)) ((TcPanels*)lp)->paths.push_back(h);
+    return TRUE;
+}
+
+static std::wstring FolderTotalCommander(HWND root) {
+    // The active panel is the one whose path bar is nearest to the focused list.
+    DWORD tid = GetWindowThreadProcessId(root, nullptr);
+    GUITHREADINFO gi = { sizeof(gi) };
+    if (!GetGUIThreadInfo(tid, &gi) || !gi.hwndFocus) return L"";
+    RECT fr;
+    GetWindowRect(gi.hwndFocus, &fr);
+    int fx = (fr.left + fr.right) / 2, fy = (fr.top + fr.bottom) / 2;
+    TcPanels tp;
+    EnumChildWindows(root, TcPanelProc, (LPARAM)&tp);
+    HWND best = nullptr;
+    long bestD = 0x7fffffff;
+    for (HWND h : tp.paths) {
+        RECT r;
+        GetWindowRect(h, &r);
+        long dx = fx < r.left ? r.left - fx : fx > r.right ? fx - r.right : 0;
+        long dy = fy - r.bottom;
+        if (dy < 0) dy = -dy;
+        long d = dx * 4 + dy;   // prefer horizontal overlap
+        if (d < bestD) { bestD = d; best = h; }
+    }
+    if (!best) return L"";
+    std::wstring t = WndText(best);
+    // "e:\Misc\*.*" -> "e:\Misc"
+    size_t star = t.rfind(L"\\*");
+    if (star != std::wstring::npos) t.resize(star);
+    if (t.size() >= 2 && t[1] == L':') return t;
+    return L"";
+}
+
+struct TbSearch { HWND found = nullptr; };
+
+static BOOL CALLBACK BreadcrumbProc(HWND h, LPARAM lp) {
+    if (GetDlgCtrlID(h) == 0x3E9 && ClassIs(h, L"ToolbarWindow32")) {
+        ((TbSearch*)lp)->found = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static std::wstring FolderDialog(HWND root) {
+    TbSearch s;
+    EnumChildWindows(root, BreadcrumbProc, (LPARAM)&s);
+    if (!s.found) return L"";
+    std::wstring t = WndText(s.found);   // e.g. "Address: E:\Misc"
+    size_t c = t.find(L": ");
+    if (c != std::wstring::npos) t = t.substr(c + 2);
+    if (t.size() >= 2 && t[1] == L':') return t;
+    return L"";
+}
+
+std::wstring GetCurrentFolder(HWND root, TargetKind kind) {
+    if (!root || !IsWindow(root)) return L"";
+    switch (kind) {
+    case TARGET_EXPLORER: return FolderExplorer(root);
+    case TARGET_TC:       return FolderTotalCommander(root);
+    case TARGET_DIALOG:   return FolderDialog(root);
+    default:              return L"";
+    }
+}
+
+bool OpenInNewExplorer(const std::wstring& path) {
+    std::wstring arg = L"\"" + path + L"\"";
+    return (INT_PTR)ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL) > 32;
 }
 
 // ---------------------------------------------------------------- entry point
