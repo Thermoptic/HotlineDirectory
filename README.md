@@ -164,4 +164,4 @@ cmd6=%HD_DRIVE%\Music
 
 ## License
 
-No license has been chosen yet.
+[MIT](LICENSE). Do what you like with it, just keep the copyright notice.
