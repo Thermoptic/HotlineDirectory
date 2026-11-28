@@ -37,55 +37,39 @@ and we respect you from a safe distance.
 
 ## Features
 
-### The folder menu
-- Native popup menu at the cursor, plain text, **multi-level submenus** and separators, in the style of
-  Total Commander's Ctrl+D menu. No icons, no underlined mnemonics, no opinions.
-- **Number keys 1-9** pick the first nine items of any menu level. Submenus have their own numbering, so
-  trigger, `3`, `2` takes you to the second folder inside the third entry, all without touching the mouse
-  again. Items beyond nine get a neutral marker instead of a number, because there is no key `10`.
-- **Checkmark on the current folder**, so you can see where you already are (a surprisingly useful hint).
-- **Recent** submenu with the last 10 folders you jumped to, newest first, no duplicates.
-- **Add current folder...** (name and target submenu) and **Remove current folder** straight from the menu,
-  plus **Configure...** to open Settings.
-- **Shift + click / Enter / digit** copies the folder path to the clipboard instead of navigating.
-
-### Where it works
-- **File Explorer**, including **Windows 11 tabs**: it switches the *active* tab, not whichever one it
-  happened to like better.
-- **Total Commander**: changes the **active panel**.
-- **Open/Save dialogs**: jumps to the folder through the dialog's address bar. It never presses Save or
-  Open, and whatever filename you typed stays exactly where you left it.
-- Optionally over *any* window: the chosen folder opens in a new Explorer window.
-- Per-target on/off switches and an **exclusion list** of process names (for the game that really, really
-  wants your middle button).
-
-### Triggers
-- **Mouse trigger**: Ctrl + middle button by default. Configurable to any combination of Ctrl, Alt, Shift
-  and Win with Middle, X1 or X2. The click is swallowed, so the target application never sees it.
-- **Optional keyboard hotkey** (off by default) for the active window. Settings warns you if you pick Ctrl+D,
-  because Explorer would like to delete things with it.
-- **Tray icon**: left-click shows the menu (the folder opens in a new Explorer window), right-click gives
-  Settings, Pause and Exit. Survives Explorer restarts.
-
-### Settings
-- **Tree editor** with full **drag-and-drop**: reorder, move items in and out of submenus, with a clear
-  insertion mark. Add folder (with a proper folder browser), add submenu, add separator, edit, remove, move
-  up/down.
-- **Special folders** on tap: Desktop, Documents, Downloads, This PC and Recycle Bin.
-- **Import from Total Commander**: reads the `[DirMenu]` section of your `wincmd.ini`, strips the `cd`
-  commands and accelerator markers, and appends or replaces your menu. Years of curated folders, forty
-  seconds of effort.
-- Resizable, **per-monitor DPI aware**, and **light/dark** according to your Windows setting.
-- OK / Cancel / Apply. Changes take effect immediately, no restart.
-
-### Portability and housekeeping
-- **Fully portable**: everything lives in `HotlineDirectory.ini` next to the exe (UTF-16, so å, ä and ö
-  are welcome). Single instance via a named mutex.
-- **Path variables**: environment variables such as `%USERPROFILE%`, and `%HD_DRIVE%` for the drive the exe
-  runs from.
-- **Auto-reload**: edit the INI by hand and the changes are picked up after a short debounce.
-- **Start with Windows** via a shortcut in your Startup folder. No registry involved.
-- Local folders only. Network paths are deliberately out of scope.
+- **Folder hotlist menu**: A native popup menu appears at the cursor with your own folders. Plain text, no icons, no opinions.
+- **Multi-level submenus and separators**: Organise folders into nested submenus, Total Commander style. Group them any way your brain prefers.
+- **Number keys 1-9**: Pick one of the first nine items on any menu level with a single keypress. Submenus are numbered separately, so trigger, `3`, `2` reaches the second folder in the third entry.
+- **Current folder checkmark**: The folder you are already in is marked in the menu. A small hint that saves a surprising number of pointless jumps.
+- **Recent folders**: A submenu lists the last 10 folders you jumped to, newest first and without duplicates.
+- **Add and remove current folder**: Add the folder you are standing in (with a name and target submenu), or remove it, straight from the menu. No trip to Settings required.
+- **Copy path to clipboard**: Shift + click, Enter or a digit copies the folder path instead of navigating there.
+- **File Explorer support**: Switches the folder of the Explorer window you clicked in. On Windows 11 it changes the active tab, not a random one.
+- **Total Commander support**: Changes the active panel of Total Commander.
+- **Open/Save dialog support**: Jumps to the folder through the dialog's address bar. It never presses Save or Open, and the filename you typed stays untouched.
+- **Open outside folder windows**: Optionally works over any window and opens the chosen folder in a new Explorer window.
+- **Per-target switches**: Enable or disable Explorer, Total Commander and dialog support individually.
+- **Exclusion list**: Name processes that should never trigger the menu, such as the game that really wants your middle button.
+- **Configurable mouse trigger**: Ctrl + middle button by default, or any mix of Ctrl, Alt, Shift and Win with Middle, X1 or X2. The click is swallowed, so the target application never sees it.
+- **Optional keyboard hotkey**: A global hotkey that shows the menu for the active window, off by default. Settings warns you if you pick Ctrl+D, which Explorer uses to delete things.
+- **Tray icon**: Left-click shows the menu, right-click offers Settings, Pause and Exit. It reappears by itself after Explorer restarts.
+- **Pause**: Switch the trigger off temporarily without quitting the program.
+- **Tree editor**: Edit the whole menu as a tree in a resizable Settings window. Add folders, submenus and separators, edit, remove, and move items up or down.
+- **Drag and drop reordering**: Drag items to reorder them or move them in and out of submenus, with a clear insertion mark.
+- **Folder browser**: Pick folders with the standard Windows folder dialog instead of typing paths by hand.
+- **Special folders**: Add Desktop, Documents, Downloads, This PC and Recycle Bin from a drop-down list.
+- **Import from Total Commander**: Reads the `[DirMenu]` section of your `wincmd.ini`, cleans up `cd` commands and accelerator markers, and appends or replaces your menu.
+- **Per-monitor DPI awareness**: Stays sharp on mixed-DPI multi-monitor setups.
+- **Light and dark mode**: Follows your Windows theme setting.
+- **Instant apply**: OK, Cancel and Apply work as expected, and changes take effect without a restart.
+- **Fully portable**: Everything lives in `HotlineDirectory.ini` next to the exe. No registry, no AppData, no installer.
+- **Unicode INI file**: The settings are stored as UTF-16, so å, ä, ö and friends are welcome in folder names.
+- **Path variables**: Use environment variables like `%USERPROFILE%`, or `%HD_DRIVE%` for the drive the exe runs from. Ideal for USB sticks whose drive letters change their mind.
+- **Auto-reload**: Edit the INI file by hand and the changes are picked up after a short debounce.
+- **Start with Windows**: Optional startup shortcut in your Startup folder, no registry involved.
+- **Single instance**: A second launch does not create a second tray icon.
+- **Tiny footprint**: One exe of roughly 260 KB, plain Win32 and a static CRT. No runtime, no telemetry, no network access.
+- **Local folders only**: Network paths are deliberately out of scope.
 
 ## Build
 
