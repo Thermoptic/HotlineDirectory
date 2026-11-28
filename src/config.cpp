@@ -151,6 +151,19 @@ void LoadConfig() {
         if (r.empty()) break;
         c.recent.push_back(r);
     }
+    if (!existed) {
+        // First run: seed a few standard folders so the menu works out of the box.
+        // shell: paths resolve per user and language, so the INI stays portable.
+        static const wchar_t* const kSeed[][2] = {
+            {L"Desktop", L"shell:Desktop"}, {L"Documents", L"shell:Personal"}, {L"Downloads", L"shell:Downloads"}};
+        for (const auto& s : kSeed) {
+            Node n;
+            n.kind = Node::Folder;
+            n.name = s[0];
+            n.path = s[1];
+            c.menu.push_back(std::move(n));
+        }
+    }
     g_cfg = std::move(c);
     if (!existed) SaveConfig();
     g_iniStamp = IniStamp();
