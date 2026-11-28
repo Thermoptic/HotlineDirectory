@@ -4,6 +4,11 @@
 
 <h1 align="center">Hotline Directory</h1>
 
+<p align="center">
+  <a href="https://github.com/Thermoptic/HotlineDirectory/releases/latest"><img src="https://img.shields.io/github/v/release/Thermoptic/HotlineDirectory?label=Latest%20Version&labelColor=2B2A5A&color=F290C4&style=flat-square" alt="Latest Version"></a>
+  <a href="https://github.com/Thermoptic/HotlineDirectory/releases"><img src="https://img.shields.io/github/downloads/Thermoptic/HotlineDirectory/total?label=Downloads&labelColor=2B2A5A&color=F290C4&style=flat-square" alt="Downloads"></a>
+</p>
+
 <p align="center"><em>Your folder shortcuts, one middle-click away. In every folder window you own.</em></p>
 
 ---
