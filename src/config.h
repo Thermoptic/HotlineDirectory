@@ -28,6 +28,7 @@ struct Config {
     unsigned enable = EN_EXPLORER | EN_TC | EN_DIALOGS;
     bool outside = false;     // open outside folder windows -> new Explorer window
     bool pasteIntoText = true;   // over a text box: paste the chosen path instead of navigating
+    bool runAsAdmin = false;     // relaunch elevated at start (UAC prompt) to reach elevated windows
     bool startWithWindows = false;
     std::wstring excluded;    // semicolon-separated process names
     std::vector<Node> menu;

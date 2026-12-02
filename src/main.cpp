@@ -16,6 +16,7 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "advapi32.lib")
 
 static HWND g_main = nullptr;
 static UINT g_taskbarCreated = 0;
@@ -64,6 +65,33 @@ static void UpdateStartupShortcut(bool on) {
         pf->Release();
     }
     link->Release();
+}
+
+// ---------------------------------------------------------------- elevation
+
+bool AppIsElevated() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+    TOKEN_ELEVATION e = {};
+    DWORD n = 0;
+    bool r = GetTokenInformation(tok, TokenElevation, &e, sizeof(e), &n) && e.TokenIsElevated;
+    CloseHandle(tok);
+    return r;
+}
+
+// The new instance gets "--restart" and waits a few seconds for this one to release the instance mutex.
+bool AppRelaunchElevated() {
+    std::wstring exe = ExePath();
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+    sei.lpVerb = L"runas";
+    sei.lpFile = exe.c_str();
+    sei.lpParameters = L"--restart";
+    sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) != FALSE;
+}
+
+void AppRequestExit() {
+    if (g_main) PostMessageW(g_main, WM_COMMAND, IDM_EXIT, 0);
 }
 
 // ---------------------------------------------------------------- config apply
@@ -240,8 +268,17 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\HotlineDirectory_SingleInstance");
+static const wchar_t* const MUTEX_NAME = L"Local\\HotlineDirectory_SingleInstance";
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, MUTEX_NAME);
+    if (cmdLine && wcsstr(cmdLine, L"--restart")) {   // started by the previous instance: wait for it to quit
+        for (int i = 0; i < 50 && mutex && GetLastError() == ERROR_ALREADY_EXISTS; i++) {
+            CloseHandle(mutex);
+            Sleep(200);
+            mutex = CreateMutexW(nullptr, TRUE, MUTEX_NAME);
+        }
+    }
     if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -250,6 +287,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     ThemeInitApp();
 
     LoadConfig();
+
+    if (g_cfg.runAsAdmin && !AppIsElevated()) {
+        // Hand over to an elevated instance. If the UAC prompt is declined, carry on as a normal user.
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+        if (AppRelaunchElevated()) return 0;
+        mutex = CreateMutexW(nullptr, TRUE, MUTEX_NAME);
+        if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    }
 
     WNDCLASSW wc = {};
     wc.lpfnWndProc = MainProc;

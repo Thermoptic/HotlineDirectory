@@ -72,6 +72,7 @@ and we respect you from a safe distance.
 - **Unicode INI file**: The settings are stored as UTF-16, so å, ä, ö and friends are welcome in folder names.
 - **Path variables**: Use environment variables like `%USERPROFILE%`, or `%HD_DRIVE%` for the drive the exe runs from. Ideal for USB sticks whose drive letters change their mind.
 - **Auto-reload**: Edit the INI file by hand and the changes are picked up after a short debounce.
+- **Run as administrator**: Optional setting that restarts the program elevated, so it also works over elevated windows such as installers or programs started as administrator. Windows asks for UAC approval at each start, and if you decline, the program simply keeps running as a normal user.
 - **Start with Windows**: Optional startup shortcut in your Startup folder, no registry involved.
 - **Single instance**: A second launch does not create a second tray icon.
 - **Tiny footprint**: One exe of roughly 260 KB, plain Win32 and a static CRT. No runtime, no telemetry, no network access.
@@ -114,6 +115,7 @@ EnableTotalCommander=1
 EnableDialogs=1
 OpenOutsideFolderWindows=0
 PasteIntoTextFields=1
+RunAsAdministrator=0
 Excluded=
 StartWithWindows=0
 Paused=0
@@ -143,8 +145,9 @@ cmd6=%HD_DRIVE%\Music
 ## Known limitations
 
 - **Elevation.** Windows UIPI stops a normal-integrity process from hooking or driving elevated windows,
-  for example a Total Commander started as administrator. Hotline Directory does not auto-elevate. Run it
-  elevated too if you need that, and accept the consequences of your choices.
+  for example a Total Commander started as administrator. Hotline Directory runs as a normal user unless
+  you tick **Run as administrator** in Settings (or start it elevated yourself). Then it works over elevated
+  windows too, at the price of a UAC prompt at each start.
 - **Total Commander** is driven through its `WM_COPYDATA` "CD" command, which is not officially documented.
   It has been verified against Total Commander 7.50; newer versions should behave, but no promises are made
   on behalf of Mr. Ghisler.
