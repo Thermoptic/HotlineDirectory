@@ -11,8 +11,9 @@ bool HookStart(HWND notify);
 void HookStop();
 void HookSetTrigger(unsigned mods, int button);
 void HookSetPaused(bool paused);
-// enableMask: EN_* bits; outside: trigger also over non-folder windows; excluded: ";"-separated process names.
-void HookSetFilters(unsigned enableMask, bool outside, const std::wstring& excluded);
+// enableMask: EN_* bits; outside: trigger also over non-folder windows; paste: trigger over text boxes;
+// excluded: ";"-separated process names.
+void HookSetFilters(unsigned enableMask, bool outside, bool paste, const std::wstring& excluded);
 
 // True if the window belongs to an excluded process.
 bool HookIsExcluded(HWND root);

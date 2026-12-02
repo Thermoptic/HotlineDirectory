@@ -142,6 +142,7 @@ void LoadConfig() {
     if (GetPrivateProfileIntW(L"Settings", L"EnableTotalCommander", 1, ini.c_str())) c.enable |= EN_TC;
     if (GetPrivateProfileIntW(L"Settings", L"EnableDialogs", 1, ini.c_str())) c.enable |= EN_DIALOGS;
     c.outside = GetPrivateProfileIntW(L"Settings", L"OpenOutsideFolderWindows", 0, ini.c_str()) != 0;
+    c.pasteIntoText = GetPrivateProfileIntW(L"Settings", L"PasteIntoTextFields", 1, ini.c_str()) != 0;
     c.startWithWindows = GetPrivateProfileIntW(L"Settings", L"StartWithWindows", 0, ini.c_str()) != 0;
     c.excluded = GetStr(ini, L"Settings", L"Excluded");
 
@@ -204,6 +205,7 @@ void SaveConfig() {
     WritePrivateProfileStringW(L"Settings", L"EnableTotalCommander", (g_cfg.enable & EN_TC) ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Settings", L"EnableDialogs", (g_cfg.enable & EN_DIALOGS) ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Settings", L"OpenOutsideFolderWindows", g_cfg.outside ? L"1" : L"0", ini.c_str());
+    WritePrivateProfileStringW(L"Settings", L"PasteIntoTextFields", g_cfg.pasteIntoText ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Settings", L"StartWithWindows", g_cfg.startWithWindows ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Settings", L"Excluded", g_cfg.excluded.c_str(), ini.c_str());
 

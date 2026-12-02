@@ -13,6 +13,7 @@ static volatile LONG g_button = BTN_MIDDLE;
 static volatile LONG g_paused = 0;
 static volatile LONG g_enable = EN_EXPLORER | EN_TC | EN_DIALOGS;
 static volatile LONG g_outside = 0;
+static volatile LONG g_paste = 1;
 
 static CRITICAL_SECTION g_cs;                 // guards g_excluded
 static std::vector<std::wstring> g_excluded;  // lower-case process names
@@ -103,6 +104,7 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
                 if (root && pid != GetCurrentProcessId() && !HookIsExcluded(root)) {
                     TargetKind kind = ClassifyWindow(root);
                     bool fire = kind != TARGET_NONE ? HookKindEnabled(kind) : g_outside != 0;
+                    if (g_paste && IsTextBox(h)) fire = true;
                     if (fire) {
                         g_swallowUp = true;
                         g_swallowBtn = btn;
@@ -159,10 +161,11 @@ void HookSetPaused(bool paused) {
     InterlockedExchange(&g_paused, paused ? 1 : 0);
 }
 
-void HookSetFilters(unsigned enableMask, bool outside, const std::wstring& excluded) {
+void HookSetFilters(unsigned enableMask, bool outside, bool paste, const std::wstring& excluded) {
     if (!g_csInit) { InitializeCriticalSection(&g_cs); g_csInit = true; }
     InterlockedExchange(&g_enable, (LONG)enableMask);
     InterlockedExchange(&g_outside, outside ? 1 : 0);
+    InterlockedExchange(&g_paste, paste ? 1 : 0);
     std::vector<std::wstring> list;
     size_t i = 0;
     while (i <= excluded.size()) {

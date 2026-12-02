@@ -23,7 +23,7 @@ enum {
     IDC_TREE = 100, IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_EDITB, IDC_REMOVE, IDC_UP, IDC_DOWN,
     IDC_IMPORT, IDC_GROUP, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_BTNLBL, IDC_BTNCOMBO, IDC_APPLY,
     IDC_GROUP2, IDC_HKLBL, IDC_HOTKEY, IDC_HKCLEAR, IDC_HKHINT,
-    IDC_GROUP3, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP, IDC_EXCLLBL, IDC_EXCL
+    IDC_GROUP3, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP, IDC_EXCLLBL, IDC_EXCL, IDC_PASTE
 };
 
 struct ND {   // payload of every tree item
@@ -414,6 +414,7 @@ static void LoadControls() {
     CheckDlgButton(g_hw, IDC_EN_TC, (g_cfg.enable & EN_TC) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hw, IDC_EN_DLG, (g_cfg.enable & EN_DIALOGS) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hw, IDC_OUTSIDE, g_cfg.outside ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hw, IDC_PASTE, g_cfg.pasteIntoText ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hw, IDC_STARTUP, g_cfg.startWithWindows ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemTextW(g_hw, IDC_EXCL, g_cfg.excluded.c_str());
 }
@@ -442,6 +443,7 @@ static bool DoApply() {
     c.enable = (Checked(IDC_EN_EXPL) ? EN_EXPLORER : 0) | (Checked(IDC_EN_TC) ? EN_TC : 0) |
                (Checked(IDC_EN_DLG) ? EN_DIALOGS : 0);
     c.outside = Checked(IDC_OUTSIDE);
+    c.pasteIntoText = Checked(IDC_PASTE);
     c.startWithWindows = Checked(IDC_STARTUP);
     c.excluded = GetText(GetDlgItem(g_hw, IDC_EXCL));
     c.menu.clear();
@@ -583,7 +585,7 @@ static void Layout() {
     place(IDOK, x, by, okw, bh);
 
     // behavior group
-    int g3h = S(138);
+    int g3h = S(164);
     int g3y = by - m - g3h;
     place(IDC_GROUP3, m, g3y, W - 2 * m, g3h);
     int rx = m + S(12), ry = g3y + S(24), rh = S(22), gw = W - 2 * m - S(24);
@@ -592,6 +594,8 @@ static void Layout() {
     place(IDC_EN_DLG, rx + S(320), ry, S(170), rh);
     ry += S(26);
     place(IDC_OUTSIDE, rx, ry, gw, rh);
+    ry += S(26);
+    place(IDC_PASTE, rx, ry, gw, rh);
     ry += S(26);
     place(IDC_STARTUP, rx, ry, gw, rh);
     ry += S(28);
@@ -674,6 +678,8 @@ static void CreateControls() {
     Child(L"BUTTON", L"Open/Save dialogs", tab | BS_AUTOCHECKBOX, IDC_EN_DLG);
     Child(L"BUTTON", L"When not over a folder window, open the chosen folder in a new Explorer window",
           tab | BS_AUTOCHECKBOX, IDC_OUTSIDE);
+    Child(L"BUTTON", L"Over a text box, paste the chosen path into it instead of navigating",
+          tab | BS_AUTOCHECKBOX, IDC_PASTE);
     Child(L"BUTTON", L"Start with Windows", tab | BS_AUTOCHECKBOX, IDC_STARTUP);
     Child(L"STATIC", L"Excluded processes (name.exe; ...):", SS_LEFT, IDC_EXCLLBL);
     Child(L"EDIT", L"", tab | ES_AUTOHSCROLL, IDC_EXCL, WS_EX_CLIENTEDGE);
@@ -709,7 +715,7 @@ static void ApplyTheme() {
         SetWindowTheme(GetDlgItem(g_hw, id), push, nullptr);
     // Check boxes and group boxes: classic drawing in dark mode, so WM_CTLCOLORSTATIC can set the text color.
     for (int id : { IDC_GROUP, IDC_GROUP2, IDC_GROUP3, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_EN_EXPL, IDC_EN_TC,
-                    IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP }) {
+                    IDC_EN_DLG, IDC_OUTSIDE, IDC_PASTE, IDC_STARTUP }) {
         if (g_dark) SetWindowTheme(GetDlgItem(g_hw, id), L"", L"");
         else SetWindowTheme(GetDlgItem(g_hw, id), nullptr, nullptr);
     }

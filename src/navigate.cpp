@@ -386,3 +386,48 @@ bool NavigateTo(HWND root, TargetKind kind, const std::wstring& path) {
     default:              return false;
     }
 }
+
+// ---------------------------------------------------------------- text boxes
+
+bool IsTextBox(HWND h) {
+    if (!h) return false;
+    wchar_t cls[64];
+    if (!GetClassNameW(h, cls, ARRAYSIZE(cls))) return false;
+    if (_wcsicmp(cls, L"Edit") != 0 && _wcsnicmp(cls, L"RichEdit", 8) != 0) return false;
+    LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE);
+    return !(st & (WS_DISABLED | ES_READONLY | ES_PASSWORD));
+}
+
+bool PasteIntoTextBox(HWND edit, const std::wstring& text) {
+    if (!IsWindow(edit) || text.empty()) return false;
+    DWORD_PTR res = 0;
+    if (!(GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE)) {
+        // WM_SETTEXT is marshalled across processes and fires EN_CHANGE like typing would.
+        if (!SendMessageTimeoutW(edit, WM_SETTEXT, 0, (LPARAM)text.c_str(), SMTO_ABORTIFHUNG, 1000, &res)) return false;
+        SendMessageTimeoutW(edit, EM_SETSEL, text.size(), text.size(), SMTO_ABORTIFHUNG, 1000, &res);
+        return true;
+    }
+    // Multi-line box: focus it and type the path at the caret.
+    HWND root = GetAncestor(edit, GA_ROOT);
+    DWORD tid = GetWindowThreadProcessId(edit, nullptr), me = GetCurrentThreadId();
+    SetForegroundWindow(root);
+    AttachThreadInput(me, tid, TRUE);
+    SetFocus(edit);
+    AttachThreadInput(me, tid, FALSE);
+    for (int i = 0; i < 25; i++) {   // let go of any modifier still held from the trigger
+        if (!((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_SHIFT) |
+               GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000)) break;
+        Sleep(20);
+    }
+    std::vector<INPUT> in;
+    for (wchar_t c : text) {
+        INPUT k = {};
+        k.type = INPUT_KEYBOARD;
+        k.ki.wScan = c;
+        k.ki.dwFlags = KEYEVENTF_UNICODE;
+        in.push_back(k);
+        k.ki.dwFlags |= KEYEVENTF_KEYUP;
+        in.push_back(k);
+    }
+    return SendInput((UINT)in.size(), in.data(), sizeof(INPUT)) == in.size();
+}

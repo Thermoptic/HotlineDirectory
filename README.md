@@ -52,6 +52,7 @@ and we respect you from a safe distance.
 - **File Explorer support**: Switches the folder of the Explorer window you clicked in. On Windows 11 it changes the active tab, not a random one.
 - **Total Commander support**: Changes the active panel of Total Commander.
 - **Open/Save dialog support**: Jumps to the folder through the dialog's address bar. It never presses Save or Open, and the filename you typed stays untouched.
+- **Paste into text boxes**: Ctrl + middle-click over a text box (an installer's "Destination folder" field, say) and the chosen path is pasted into it instead of navigating. It replaces the contents of single-line boxes and inserts at the caret in multi-line ones. Switch it off in Settings if you prefer.
 - **Open outside folder windows**: Optionally works over any window and opens the chosen folder in a new Explorer window.
 - **Per-target switches**: Enable or disable Explorer, Total Commander and dialog support individually.
 - **Exclusion list**: Name processes that should never trigger the menu, such as the game that really wants your middle button.
@@ -112,6 +113,7 @@ EnableExplorer=1
 EnableTotalCommander=1
 EnableDialogs=1
 OpenOutsideFolderWindows=0
+PasteIntoTextFields=1
 Excluded=
 StartWithWindows=0
 Paused=0
@@ -146,6 +148,8 @@ cmd6=%HD_DRIVE%\Music
 - **Total Commander** is driven through its `WM_COPYDATA` "CD" command, which is not officially documented.
   It has been verified against Total Commander 7.50; newer versions should behave, but no promises are made
   on behalf of Mr. Ghisler.
+- Pasting works with standard Win32 Edit and RichEdit boxes, which covers most installers and classic dialogs.
+  Text fields drawn by browsers, WPF, WinForms-style custom controls and the like are not recognised.
 - Some applications draw their own non-standard file dialogs. Those are not recognised, and the program
   leaves them alone rather than guessing.
 - Windows themes are followed on a best-effort basis. Dark mode relies on undocumented Windows hooks, and

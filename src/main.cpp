@@ -71,7 +71,7 @@ static void UpdateStartupShortcut(bool on) {
 bool AppApplyConfig() {
     HookSetTrigger(g_cfg.mods, g_cfg.button);
     HookSetPaused(g_cfg.paused);
-    HookSetFilters(g_cfg.enable, g_cfg.outside, g_cfg.excluded);
+    HookSetFilters(g_cfg.enable, g_cfg.outside, g_cfg.pasteIntoText, g_cfg.excluded);
 
     bool ok = true;
     UnregisterHotKey(g_main, HOTKEY_ID);
@@ -104,15 +104,17 @@ static void CopyToClipboard(HWND hwnd, const std::wstring& text) {
 }
 
 // target = window to navigate (null: tray click, folder opens in a new Explorer window).
-static void RunMenu(HWND hwnd, HWND target, TargetKind kind, POINT pt) {
+// edit = text box to paste the chosen path into instead of navigating (null: navigate).
+static void RunMenu(HWND hwnd, HWND target, TargetKind kind, POINT pt, HWND edit = nullptr) {
     if (g_menuOpen) return;
     g_menuOpen = true;
-    std::wstring cur = target ? GetCurrentFolder(target, kind) : L"";
+    std::wstring cur = (target && !edit) ? GetCurrentFolder(target, kind) : L"";
     MenuResult r = ShowFolderMenu(hwnd, pt, cur);
     switch (r.action) {
     case MA_NAVIGATE: {
         std::wstring path = ExpandPath(r.path);
-        bool ok = (target && kind != TARGET_NONE) ? NavigateTo(target, kind, path) : OpenInNewExplorer(path);
+        bool ok = edit ? PasteIntoTextBox(edit, path)
+                : (target && kind != TARGET_NONE) ? NavigateTo(target, kind, path) : OpenInNewExplorer(path);
         if (ok) AddRecent(r.path);
         break;
     }
@@ -136,7 +138,12 @@ static void RunMenu(HWND hwnd, HWND target, TargetKind kind, POINT pt) {
 
 static void OnTrigger(HWND hwnd, HWND target, POINT pt) {
     TargetKind kind = ClassifyWindow(target);
-    RunMenu(hwnd, IsWindow(target) ? target : nullptr, kind, pt);
+    HWND edit = nullptr;
+    if (g_cfg.pasteIntoText) {
+        HWND h = WindowFromPoint(pt);
+        if (IsTextBox(h)) edit = h;
+    }
+    RunMenu(hwnd, IsWindow(target) ? target : nullptr, kind, pt, edit);
 }
 
 static void OnHotkey(HWND hwnd) {
@@ -144,10 +151,18 @@ static void OnHotkey(HWND hwnd) {
     HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
     if (!root || g_cfg.paused) return;
     TargetKind kind = ClassifyWindow(root);
-    if (kind == TARGET_NONE) {
-        if (!g_cfg.outside) return;
-    } else if (!HookKindEnabled(kind)) {
-        return;
+    HWND edit = nullptr;
+    if (g_cfg.pasteIntoText) {
+        GUITHREADINFO gi = { sizeof(gi) };
+        if (GetGUIThreadInfo(GetWindowThreadProcessId(root, nullptr), &gi) && IsTextBox(gi.hwndFocus))
+            edit = gi.hwndFocus;
+    }
+    if (!edit) {
+        if (kind == TARGET_NONE) {
+            if (!g_cfg.outside) return;
+        } else if (!HookKindEnabled(kind)) {
+            return;
+        }
     }
     if (HookIsExcluded(root)) return;
 
@@ -159,7 +174,7 @@ static void OnHotkey(HWND hwnd) {
         pt.x = (rc.left + rc.right) / 2;
         pt.y = (rc.top + rc.bottom) / 2;
     }
-    RunMenu(hwnd, root, kind, pt);
+    RunMenu(hwnd, root, kind, pt, edit);
 }
 
 static void TogglePause(HWND hwnd) {
