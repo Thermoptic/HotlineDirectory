@@ -23,7 +23,10 @@ enum {
     IDC_TREE = 100, IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_EDITB, IDC_REMOVE, IDC_UP, IDC_DOWN,
     IDC_IMPORT, IDC_GROUP, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_BTNLBL, IDC_BTNCOMBO, IDC_APPLY,
     IDC_GROUP2, IDC_HKLBL, IDC_HOTKEY, IDC_HKCLEAR, IDC_HKHINT,
-    IDC_GROUP3, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP, IDC_EXCLLBL, IDC_EXCL, IDC_PASTE, IDC_ADMIN
+    IDC_GROUP3, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_STARTUP, IDC_EXCLLBL, IDC_EXCL, IDC_PASTE, IDC_ADMIN,
+    IDC_TAB0, IDC_TAB1, IDC_TAB2, IDC_TIP,
+    IDC_INSPT, IDC_I_NAMEL, IDC_I_NAME, IDC_I_PATHL, IDC_I_PATH, IDC_BROWSEB, IDC_I_SPECL, IDC_SPECCB,
+    IDC_PREVT, IDC_PREVIEW
 };
 
 struct ND {   // payload of every tree item
@@ -32,10 +35,28 @@ struct ND {   // payload of every tree item
 };
 
 static HWND g_hw = nullptr, g_tree = nullptr;
-static HFONT g_font = nullptr;
+static HFONT g_font = nullptr, g_fontBold = nullptr;
 static int g_dpi = 96;
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
+
+// layout state and theme colors (light by default, dark follows the Windows setting)
+static int g_tab = 0;                 // 0 Menu, 1 Trigger, 2 Behavior
+static bool g_lock = false;           // true while the inspector is being filled from code
+static std::vector<RECT> g_cards;     // outlined panels, filled in by Layout()
+static bool g_dark = false;
+static HBRUSH g_brBack = nullptr, g_brEdit = nullptr;
+static COLORREF g_cBack = RGB(255, 255, 255), g_cEdit = RGB(255, 255, 255), g_cText = RGB(27, 27, 47),
+                g_cMuted = RGB(96, 96, 122), g_cLine = RGB(221, 223, 234);
+static const COLORREF ACCENT = RGB(242, 144, 196);   // bubblegum pink from the icon
+
+static int TabBarH() { return S(44); }
+static int FooterH() { return S(58); }
+
+static void PreviewInvalidate() {
+    if (g_hw) InvalidateRect(GetDlgItem(g_hw, IDC_PREVIEW), nullptr, FALSE);
+}
+static void UpdateInspector();
 
 // drag & drop
 static bool g_drag = false;
@@ -68,7 +89,9 @@ static HTREEITEM Ins(HTREEITEM parent, HTREEITEM after, const ND& n) {
     t.item.mask = TVIF_TEXT | TVIF_PARAM;
     t.item.pszText = &txt[0];
     t.item.lParam = (LPARAM) new ND(n);
-    return TreeView_InsertItem(g_tree, &t);
+    HTREEITEM h = TreeView_InsertItem(g_tree, &t);
+    PreviewInvalidate();
+    return h;
 }
 
 static void Refresh(HTREEITEM h) {
@@ -78,6 +101,7 @@ static void Refresh(HTREEITEM h) {
     it.hItem = h;
     it.pszText = &txt[0];
     TreeView_SetItem(g_tree, &it);
+    PreviewInvalidate();
 }
 
 static HTREEITEM FirstChild(HTREEITEM parent) {
@@ -100,6 +124,8 @@ static void ReadTree(HTREEITEM parent, std::vector<Node>& out) {
         n.kind = d->kind;
         n.name = d->name;
         n.path = d->path;
+        if (n.kind != Node::Sep && n.name.empty()) n.name = L"(unnamed)";
+        while (n.path.size() > 3 && n.path.back() == L'\\') n.path.pop_back();   // keep "C:\"
         if (d->kind == Node::Submenu) ReadTree(h, n.kids);
         out.push_back(std::move(n));
     }
@@ -291,6 +317,7 @@ static void DoEdit() {
     if (RunEdit(copy, d->kind == Node::Submenu, d->kind == Node::Submenu ? L"Edit submenu" : L"Edit folder")) {
         *d = copy;
         Refresh(sel);
+        UpdateInspector();
     }
 }
 
@@ -319,6 +346,68 @@ static void DoMoveDown() {
     HTREEITEM next = TreeView_GetNextSibling(g_tree, sel);
     if (!next) return;
     MoveItem(sel, TreeView_GetParent(g_tree, sel), next);
+}
+
+// ------------------------------------------------------------------ inspector (edits the selected item live)
+
+static void UpdateInspector() {
+    if (!g_hw || !g_tree) return;
+    HTREEITEM sel = TreeView_GetSelection(g_tree);
+    ND* d = sel ? Data(sel) : nullptr;
+    bool isFolder = d && d->kind == Node::Folder;
+    bool hasName = d && d->kind != Node::Sep;
+    g_lock = true;
+    SetDlgItemTextW(g_hw, IDC_I_NAME, hasName ? d->name.c_str() : L"");
+    SetDlgItemTextW(g_hw, IDC_I_PATH, isFolder ? d->path.c_str() : L"");
+    g_lock = false;
+    EnableWindow(GetDlgItem(g_hw, IDC_I_NAME), hasName);
+    for (int id : { IDC_I_PATH, IDC_BROWSEB, IDC_SPECCB }) EnableWindow(GetDlgItem(g_hw, id), isFolder);
+    for (int id : { IDC_UP, IDC_DOWN, IDC_REMOVE }) EnableWindow(GetDlgItem(g_hw, id), d != nullptr);
+    PreviewInvalidate();
+}
+
+static void OnInspEdit(int id) {
+    if (g_lock) return;
+    HTREEITEM sel = TreeView_GetSelection(g_tree);
+    if (!sel) return;
+    ND* d = Data(sel);
+    HWND edit = GetDlgItem(g_hw, id);
+    std::wstring t = GetText(edit);
+    if (id == IDC_I_NAME) {
+        size_t k = t.find_first_not_of(L'-');   // a leading '-' would turn the entry into a submenu marker
+        if (k != 0) {
+            t = k == std::wstring::npos ? L"" : t.substr(k);
+            g_lock = true;
+            SetWindowTextW(edit, t.c_str());
+            SendMessageW(edit, EM_SETSEL, t.size(), t.size());
+            g_lock = false;
+        }
+        d->name = t;
+    } else {
+        d->path = t;
+    }
+    Refresh(sel);
+}
+
+static void FillNameIfEmpty(const std::wstring& name) {
+    if (GetText(GetDlgItem(g_hw, IDC_I_NAME)).empty()) SetDlgItemTextW(g_hw, IDC_I_NAME, name.c_str());
+}
+
+static void InspBrowse() {
+    std::wstring folder;
+    if (!BrowseFolder(g_hw, folder)) return;
+    SetDlgItemTextW(g_hw, IDC_I_PATH, folder.c_str());   // EN_CHANGE updates the item
+    size_t s = folder.find_last_of(L'\\');
+    FillNameIfEmpty((s != std::wstring::npos && s + 1 < folder.size()) ? folder.substr(s + 1) : folder);
+}
+
+static void InspSpecial() {
+    int i = (int)SendDlgItemMessageW(g_hw, IDC_SPECCB, CB_GETCURSEL, 0, 0) - 1;
+    if (i >= 0 && i < (int)ARRAYSIZE(kSpecial)) {
+        SetDlgItemTextW(g_hw, IDC_I_PATH, kSpecial[i].path);
+        FillNameIfEmpty(kSpecial[i].name);
+    }
+    SendDlgItemMessageW(g_hw, IDC_SPECCB, CB_SETCURSEL, 0, 0);
 }
 
 static bool PickWincmd(std::wstring& out) {
@@ -563,85 +652,143 @@ static POINT ToTree(LPARAM lp) {
 
 static void ApplyFont() {
     if (g_font) DeleteObject(g_font);
+    if (g_fontBold) DeleteObject(g_fontBold);
     NONCLIENTMETRICSW ncm = { sizeof(ncm) };
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, g_dpi);
     g_font = CreateFontIndirectW(&ncm.lfMessageFont);
+    LOGFONTW bold = ncm.lfMessageFont;
+    bold.lfWeight = FW_SEMIBOLD;
+    g_fontBold = CreateFontIndirectW(&bold);
     EnumChildWindows(g_hw, [](HWND c, LPARAM) -> BOOL {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
         return TRUE;
     }, 0);
+    for (int id : { IDC_INSPT, IDC_PREVT, IDC_GROUP, IDC_GROUP2, IDC_GROUP3 })
+        SendDlgItemMessageW(g_hw, id, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    TreeView_SetItemHeight(g_tree, S(26));
 }
 
 static void Layout() {
     RECT rc;
     GetClientRect(g_hw, &rc);
     int W = rc.right, H = rc.bottom;
-    int m = S(10), bw = S(130), bh = S(26), gap = S(6);
-    int okw = S(80);
+    int m = S(16), p = S(16), bh = S(28), gap = S(8), okw = S(88);
+    int tabH = TabBarH(), footH = FooterH();
+    g_cards.clear();
 
-    // bottom row
-    int by = H - m - bh;
-    int x = W - m - okw;
-    HDWP dwp = BeginDeferWindowPos(24);
+    HDWP dwp = BeginDeferWindowPos(64);
     auto place = [&](int id, int px, int py, int pw, int ph) {
         HWND c = GetDlgItem(g_hw, id);
         dwp = DeferWindowPos(dwp, c, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
     };
+    auto card = [&](int cx, int cy, int cw2, int ch) {
+        RECT r = { cx, cy, cx + cw2, cy + ch };
+        g_cards.push_back(r);
+    };
+
+    // tab strip
+    int tx = m;
+    for (int i = 0; i < 3; i++) { place(IDC_TAB0 + i, tx, 0, S(96), tabH); tx += S(100); }
+
+    // footer
+    int by = H - footH + (footH - bh) / 2;
+    int x = W - m - okw;
     place(IDC_APPLY, x, by, okw, bh); x -= okw + gap;
     place(IDCANCEL, x, by, okw, bh); x -= okw + gap;
     place(IDOK, x, by, okw, bh);
+    place(IDC_TIP, m, by + S(5), max(S(100), x - m - gap), S(20));
 
-    // behavior group
-    int g3h = S(190);
-    int g3y = by - m - g3h;
-    place(IDC_GROUP3, m, g3y, W - 2 * m, g3h);
-    int rx = m + S(12), ry = g3y + S(24), rh = S(22), gw = W - 2 * m - S(24);
-    place(IDC_EN_EXPL, rx, ry, S(150), rh);
-    place(IDC_EN_TC, rx + S(160), ry, S(150), rh);
-    place(IDC_EN_DLG, rx + S(320), ry, S(170), rh);
-    ry += S(26);
-    place(IDC_OUTSIDE, rx, ry, gw, rh);
-    ry += S(26);
-    place(IDC_PASTE, rx, ry, gw, rh);
-    ry += S(26);
-    place(IDC_ADMIN, rx, ry, gw, rh);
-    ry += S(26);
-    place(IDC_STARTUP, rx, ry, gw, rh);
-    ry += S(28);
-    place(IDC_EXCLLBL, rx, ry + S(3), S(190), rh);
-    place(IDC_EXCL, rx + S(195), ry, gw - S(195), S(23));
+    int top = tabH + m, bottom = H - footH - m;
+    int cw = W - 2 * m;
+    int rh = S(24);
 
-    // hotkey group
-    int g2h = S(60);
-    int g2y = g3y - m - g2h;
-    place(IDC_GROUP2, m, g2y, W - 2 * m, g2h);
-    int hy = g2y + S(25);
-    place(IDC_HKLBL, rx, hy + S(3), S(120), rh);
-    place(IDC_HOTKEY, rx + S(125), hy, S(200), S(23));
-    place(IDC_HKCLEAR, rx + S(335), hy - S(1), S(70), S(25));
-    place(IDC_HKHINT, rx + S(415), hy + S(3), gw - S(415), rh);
+    if (g_tab == 0) {
+        // left column: toolbar, tree, import
+        int leftW = max(S(300), cw * 46 / 100), gx = S(14);
+        int rx0 = m + leftW + gx, rw = W - m - rx0;
+        int b3 = (leftW - 2 * gap) / 3;
+        place(IDC_ADDF, m, top, b3, bh);
+        place(IDC_ADDS, m + b3 + gap, top, b3, bh);
+        place(IDC_ADDSEP, m + 2 * (b3 + gap), top, leftW - 2 * (b3 + gap), bh);
+        int tTop = top + bh + gap, tBot = bottom - bh - gap;
+        card(m, tTop, leftW, tBot - tTop);
+        place(IDC_TREE, m + S(4), tTop + S(4), leftW - S(8), tBot - tTop - S(8));
+        place(IDC_IMPORT, m, bottom - bh, S(160), bh);
 
-    // trigger group
-    int gh = S(62);
-    int gy = g2y - m - gh;
-    place(IDC_GROUP, m, gy, W - 2 * m, gh);
-    int cy = gy + S(26), cw = S(58), ch = S(22);
-    int cx = m + S(12);
-    for (int id : { IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN }) { place(id, cx, cy, cw, ch); cx += cw + S(4); }
-    cx += S(20);
-    place(IDC_BTNLBL, cx, cy + S(3), S(50), ch);
-    cx += S(52);
-    place(IDC_BTNCOMBO, cx, cy - S(1), S(100), S(200));
+        // right column: inspector + live preview
+        card(rx0, top, rw, bottom - top);
+        int ix = rx0 + p, iw = rw - 2 * p, y = top + p;
+        place(IDC_INSPT, ix, y + S(5), S(120), S(20));
+        int rx = ix + iw;
+        rx -= S(76); place(IDC_REMOVE, rx, y, S(76), bh);
+        rx -= gap + S(62); place(IDC_DOWN, rx, y, S(62), bh);
+        rx -= gap + S(52); place(IDC_UP, rx, y, S(52), bh);
+        y += bh + S(14);
+        place(IDC_I_NAMEL, ix, y, iw, S(18)); y += S(20);
+        place(IDC_I_NAME, ix, y, iw, S(26)); y += S(40);
+        place(IDC_I_PATHL, ix, y, iw, S(18)); y += S(20);
+        place(IDC_I_PATH, ix, y, iw - S(92), S(26));
+        place(IDC_BROWSEB, ix + iw - S(84), y - S(1), S(84), S(28)); y += S(40);
+        place(IDC_I_SPECL, ix, y, iw, S(18)); y += S(20);
+        place(IDC_SPECCB, ix, y, iw, S(220)); y += S(46);
+        place(IDC_PREVT, ix, y, iw, S(20)); y += S(26);
+        place(IDC_PREVIEW, ix, y, iw, max(S(60), bottom - p - y));
+    } else if (g_tab == 1) {
+        int ix = m + p, iw = cw - 2 * p;
+        int c1h = S(100);
+        card(m, top, cw, c1h);
+        int y = top + p;
+        place(IDC_GROUP, ix, y, iw, S(20)); y += S(34);
+        int cx = ix;
+        for (int id : { IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN }) { place(id, cx, y, S(62), rh); cx += S(68); }
+        cx += S(24);
+        place(IDC_BTNLBL, cx, y + S(3), S(52), rh);
+        cx += S(56);
+        place(IDC_BTNCOMBO, cx, y - S(1), S(140), S(200));
 
-    // tree and buttons
-    place(IDC_TREE, m, m, W - 3 * m - bw, gy - 2 * m);
-    int bx = W - m - bw, y = m;
-    for (int id : { IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_EDITB, IDC_REMOVE, IDC_UP, IDC_DOWN }) {
-        place(id, bx, y, bw, bh);
-        y += bh + gap;
+        int c2y = top + c1h + S(14), c2h = S(122);
+        card(m, c2y, cw, c2h);
+        y = c2y + p;
+        place(IDC_GROUP2, ix, y, iw, S(20)); y += S(34);
+        place(IDC_HKLBL, ix, y + S(3), S(70), rh);
+        place(IDC_HOTKEY, ix + S(76), y, S(220), S(26));
+        place(IDC_HKCLEAR, ix + S(76) + S(228), y - S(1), S(70), S(28));
+        place(IDC_HKHINT, ix, y + S(38), iw, rh);
+    } else {
+        int ix = m + p, iw = cw - 2 * p;
+        card(m, top, cw, S(262));
+        int y = top + p;
+        place(IDC_GROUP3, ix, y, iw, S(20)); y += S(34);
+        place(IDC_EN_EXPL, ix, y, S(150), rh);
+        place(IDC_EN_TC, ix + S(160), y, S(150), rh);
+        place(IDC_EN_DLG, ix + S(320), y, S(170), rh);
+        y += S(30);
+        for (int id : { IDC_OUTSIDE, IDC_PASTE, IDC_ADMIN, IDC_STARTUP }) { place(id, ix, y, iw, rh); y += S(30); }
+        y += S(6);
+        place(IDC_EXCLLBL, ix, y + S(3), S(200), rh);
+        place(IDC_EXCL, ix + S(205), y, iw - S(205), S(26));
     }
-    place(IDC_IMPORT, bx, y + gap, bw, bh);
     EndDeferWindowPos(dwp);
+}
+
+static void ShowTab(int t) {
+    static const int kMenu[] = { IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_IMPORT, IDC_TREE, IDC_UP, IDC_DOWN, IDC_REMOVE,
+                                 IDC_INSPT, IDC_I_NAMEL, IDC_I_NAME, IDC_I_PATHL, IDC_I_PATH, IDC_BROWSEB,
+                                 IDC_I_SPECL, IDC_SPECCB, IDC_PREVT, IDC_PREVIEW };
+    static const int kTrig[] = { IDC_GROUP, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_BTNLBL, IDC_BTNCOMBO,
+                                 IDC_GROUP2, IDC_HKLBL, IDC_HOTKEY, IDC_HKCLEAR, IDC_HKHINT };
+    static const int kBeh[] = { IDC_GROUP3, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_PASTE, IDC_ADMIN,
+                                IDC_STARTUP, IDC_EXCLLBL, IDC_EXCL };
+    g_tab = t;
+    auto show = [](const int* ids, size_t n, bool on) {
+        for (size_t i = 0; i < n; i++) ShowWindow(GetDlgItem(g_hw, ids[i]), on ? SW_SHOWNA : SW_HIDE);
+    };
+    show(kMenu, ARRAYSIZE(kMenu), t == 0);
+    show(kTrig, ARRAYSIZE(kTrig), t == 1);
+    show(kBeh, ARRAYSIZE(kBeh), t == 2);
+    Layout();
+    InvalidateRect(g_hw, nullptr, TRUE);
+    for (int i = 0; i < 3; i++) InvalidateRect(GetDlgItem(g_hw, IDC_TAB0 + i), nullptr, TRUE);
 }
 
 static HWND Child(const wchar_t* cls, const wchar_t* text, DWORD style, int id, DWORD ex = 0) {
@@ -651,19 +798,40 @@ static HWND Child(const wchar_t* cls, const wchar_t* text, DWORD style, int id, 
 
 static void CreateControls() {
     const DWORD tab = WS_TABSTOP;
-    g_tree = Child(WC_TREEVIEWW, L"", tab | WS_BORDER | TVS_HASLINES | TVS_HASBUTTONS | TVS_LINESATROOT |
-                                         TVS_SHOWSELALWAYS | TVS_INFOTIP, IDC_TREE, WS_EX_CLIENTEDGE);
-    SetWindowTheme(g_tree, L"Explorer", nullptr);
+
+    // tab strip (owner-drawn buttons, so they stay keyboard accessible)
+    Child(L"BUTTON", L"Menu", tab | BS_OWNERDRAW, IDC_TAB0);
+    Child(L"BUTTON", L"Trigger", tab | BS_OWNERDRAW, IDC_TAB1);
+    Child(L"BUTTON", L"Behavior", tab | BS_OWNERDRAW, IDC_TAB2);
+
+    // Menu tab: tree + toolbar
     Child(L"BUTTON", L"Add folder...", tab | BS_PUSHBUTTON, IDC_ADDF);
     Child(L"BUTTON", L"Add submenu...", tab | BS_PUSHBUTTON, IDC_ADDS);
     Child(L"BUTTON", L"Add separator", tab | BS_PUSHBUTTON, IDC_ADDSEP);
-    Child(L"BUTTON", L"Edit...", tab | BS_PUSHBUTTON, IDC_EDITB);
-    Child(L"BUTTON", L"Remove", tab | BS_PUSHBUTTON, IDC_REMOVE);
-    Child(L"BUTTON", L"Move up", tab | BS_PUSHBUTTON, IDC_UP);
-    Child(L"BUTTON", L"Move down", tab | BS_PUSHBUTTON, IDC_DOWN);
+    g_tree = Child(WC_TREEVIEWW, L"", tab | TVS_HASBUTTONS | TVS_LINESATROOT | TVS_FULLROWSELECT |
+                                         TVS_SHOWSELALWAYS | TVS_INFOTIP, IDC_TREE);
     Child(L"BUTTON", L"Import from TC...", tab | BS_PUSHBUTTON, IDC_IMPORT);
 
-    Child(L"BUTTON", L"Mouse trigger", BS_GROUPBOX, IDC_GROUP);
+    // Menu tab: inspector
+    Child(L"STATIC", L"Selected item", SS_LEFT, IDC_INSPT);
+    Child(L"BUTTON", L"Up", tab | BS_PUSHBUTTON, IDC_UP);
+    Child(L"BUTTON", L"Down", tab | BS_PUSHBUTTON, IDC_DOWN);
+    Child(L"BUTTON", L"Remove", tab | BS_PUSHBUTTON, IDC_REMOVE);
+    Child(L"STATIC", L"Name", SS_LEFT, IDC_I_NAMEL);
+    Child(L"EDIT", L"", tab | ES_AUTOHSCROLL, IDC_I_NAME, WS_EX_CLIENTEDGE);
+    Child(L"STATIC", L"Path", SS_LEFT, IDC_I_PATHL);
+    Child(L"EDIT", L"", tab | ES_AUTOHSCROLL, IDC_I_PATH, WS_EX_CLIENTEDGE);
+    Child(L"BUTTON", L"Browse...", tab | BS_PUSHBUTTON, IDC_BROWSEB);
+    Child(L"STATIC", L"Or pick a special folder", SS_LEFT, IDC_I_SPECL);
+    HWND sc = Child(L"COMBOBOX", L"", tab | CBS_DROPDOWNLIST | WS_VSCROLL, IDC_SPECCB);
+    SendMessageW(sc, CB_ADDSTRING, 0, (LPARAM)L"(insert special folder...)");
+    for (const SpecialFolder& s : kSpecial) SendMessageW(sc, CB_ADDSTRING, 0, (LPARAM)s.name);
+    SendMessageW(sc, CB_SETCURSEL, 0, 0);
+    Child(L"STATIC", L"Live preview", SS_LEFT, IDC_PREVT);
+    Child(L"STATIC", L"", SS_OWNERDRAW, IDC_PREVIEW);
+
+    // Trigger tab
+    Child(L"STATIC", L"Mouse trigger", SS_LEFT, IDC_GROUP);
     Child(L"BUTTON", L"Ctrl", tab | BS_AUTOCHECKBOX, IDC_CTRL);
     Child(L"BUTTON", L"Alt", tab | BS_AUTOCHECKBOX, IDC_ALT);
     Child(L"BUTTON", L"Shift", tab | BS_AUTOCHECKBOX, IDC_SHIFT);
@@ -674,14 +842,15 @@ static void CreateControls() {
     SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"X1 (back)");
     SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"X2 (forward)");
 
-    Child(L"BUTTON", L"Keyboard hotkey (optional, off by default)", BS_GROUPBOX, IDC_GROUP2);
+    Child(L"STATIC", L"Keyboard hotkey (optional, off by default)", SS_LEFT, IDC_GROUP2);
     Child(L"STATIC", L"Hotkey:", SS_LEFT, IDC_HKLBL);
     HWND hk = Child(HOTKEY_CLASSW, L"", tab, IDC_HOTKEY, WS_EX_CLIENTEDGE);
     SendMessageW(hk, HKM_SETRULES, HKCOMB_NONE | HKCOMB_S, MAKELPARAM(HOTKEYF_CONTROL | HOTKEYF_ALT, 0));
     Child(L"BUTTON", L"Clear", tab | BS_PUSHBUTTON, IDC_HKCLEAR);
     Child(L"STATIC", L"Acts on the active window.", SS_LEFT, IDC_HKHINT);
 
-    Child(L"BUTTON", L"Behavior", BS_GROUPBOX, IDC_GROUP3);
+    // Behavior tab
+    Child(L"STATIC", L"Behavior", SS_LEFT, IDC_GROUP3);
     Child(L"BUTTON", L"File Explorer", tab | BS_AUTOCHECKBOX, IDC_EN_EXPL);
     Child(L"BUTTON", L"Total Commander", tab | BS_AUTOCHECKBOX, IDC_EN_TC);
     Child(L"BUTTON", L"Open/Save dialogs", tab | BS_AUTOCHECKBOX, IDC_EN_DLG);
@@ -695,6 +864,8 @@ static void CreateControls() {
     Child(L"STATIC", L"Excluded processes (name.exe; ...):", SS_LEFT, IDC_EXCLLBL);
     Child(L"EDIT", L"", tab | ES_AUTOHSCROLL, IDC_EXCL, WS_EX_CLIENTEDGE);
 
+    // footer
+    Child(L"STATIC", L"Tip: press 1-9 in the menu to jump straight to an item.", SS_LEFT, IDC_TIP);
     Child(L"BUTTON", L"OK", tab | BS_DEFPUSHBUTTON, IDOK);
     Child(L"BUTTON", L"Cancel", tab | BS_PUSHBUTTON, IDCANCEL);
     Child(L"BUTTON", L"Apply", tab | BS_PUSHBUTTON, IDC_APPLY);
@@ -702,40 +873,138 @@ static void CreateControls() {
     // load model into the controls
     FillTree(nullptr, g_cfg.menu);
     LoadControls();
+    TreeView_SelectItem(g_tree, TreeView_GetRoot(g_tree));
+    UpdateInspector();
 }
 
-// ------------------------------------------------------------------ dark mode
+// ------------------------------------------------------------------ owner-drawn parts
 
-static bool g_dark = false;
-static HBRUSH g_brBack = nullptr, g_brEdit = nullptr;
-static const COLORREF DARK_BACK = RGB(32, 32, 32), DARK_EDIT = RGB(48, 48, 48), DARK_TEXT = RGB(235, 235, 235);
+static void DrawTab(const DRAWITEMSTRUCT* dis) {
+    static const wchar_t* const names[] = { L"Menu", L"Trigger", L"Behavior" };
+    int i = (int)dis->CtlID - IDC_TAB0;
+    bool active = i == g_tab;
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    FillRect(dc, &rc, g_brBack);
+    SelectObject(dc, active ? g_fontBold : g_font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, active ? g_cText : g_cMuted);
+    DrawTextW(dc, names[i], -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (active) {
+        RECT u = { rc.left + S(10), rc.bottom - S(3), rc.right - S(10), rc.bottom };
+        HBRUSH b = CreateSolidBrush(ACCENT);
+        FillRect(dc, &u, b);
+        DeleteObject(b);
+    }
+    if (dis->itemState & ODS_FOCUS) {
+        RECT f = rc;
+        InflateRect(&f, -S(6), -S(10));
+        DrawFocusRect(dc, &f);
+    }
+}
+
+// Mimics the popup menu (always light, like the real one) from the current tree.
+static void DrawPreview(const DRAWITEMSTRUCT* dis) {
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    HBRUSH white = CreateSolidBrush(RGB(255, 255, 255));
+    FillRect(dc, &rc, white);
+    DeleteObject(white);
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(190, 192, 206));
+    HGDIOBJ op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, rc.left, rc.top, rc.right, rc.bottom);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+
+    IntersectClipRect(dc, rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1);
+    SelectObject(dc, g_font);
+    SetBkMode(dc, TRANSPARENT);
+
+    HTREEITEM top = TreeView_GetSelection(g_tree);   // top-level ancestor of the selection gets highlighted
+    while (top && TreeView_GetParent(g_tree, top)) top = TreeView_GetParent(g_tree, top);
+
+    int rowH = S(24), pad = S(10), y = rc.top + S(4), num = 0;
+    auto sep = [&]() {
+        HPEN lp = CreatePen(PS_SOLID, 1, RGB(222, 224, 232));
+        HGDIOBJ o = SelectObject(dc, lp);
+        MoveToEx(dc, rc.left + S(6), y + S(4), nullptr);
+        LineTo(dc, rc.right - S(6), y + S(4));
+        SelectObject(dc, o);
+        DeleteObject(lp);
+        y += S(9);
+    };
+    auto row = [&](const wchar_t* label, const wchar_t* numTxt, bool arrow, bool hot, bool muted) {
+        RECT r = { rc.left + 1, y, rc.right - 1, y + rowH };
+        if (hot) {
+            HBRUSH hb = CreateSolidBrush(RGB(253, 227, 241));
+            FillRect(dc, &r, hb);
+            DeleteObject(hb);
+        }
+        RECT nr = { rc.left + pad, y, rc.left + pad + S(20), y + rowH };
+        SetTextColor(dc, RGB(96, 96, 122));
+        DrawTextW(dc, numTxt, -1, &nr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT tr = { rc.left + pad + S(24), y, rc.right - S(28), y + rowH };
+        SetTextColor(dc, muted ? RGB(96, 96, 122) : RGB(27, 27, 47));
+        DrawTextW(dc, label, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (arrow) {
+            RECT ar = { rc.right - S(26), y, rc.right - pad, y + rowH };
+            SetTextColor(dc, RGB(96, 96, 122));
+            static const wchar_t kArrow[] = { 0x203A, 0 };   // single right-pointing angle quote
+            DrawTextW(dc, kArrow, -1, &ar, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
+        y += rowH;
+    };
+
+    for (HTREEITEM h = TreeView_GetRoot(g_tree); h; h = TreeView_GetNextSibling(g_tree, h)) {
+        if (y > rc.bottom) break;
+        ND* d = Data(h);
+        if (d->kind == Node::Sep) { sep(); continue; }
+        wchar_t nb[8];
+        if (++num <= 9) wsprintfW(nb, L"%d", num);
+        else { nb[0] = 0x00B7; nb[1] = 0; }   // middle dot: no key for items beyond nine
+        row(d->name.empty() ? L"..." : d->name.c_str(), nb, d->kind == Node::Submenu, h == top, false);
+    }
+    sep();
+    row(L"Recent", L"", true, false, true);
+    row(L"Configure...", L"", false, false, true);
+}
+
+// ------------------------------------------------------------------ theme (light by default, dark follows Windows)
 
 static void ApplyTheme() {
     if (!g_hw) return;
     g_dark = ThemeIsDark();
     ThemeApplyTitleBar(g_hw);
+    if (g_dark) {
+        g_cBack = RGB(32, 32, 32); g_cEdit = RGB(48, 48, 48); g_cText = RGB(235, 235, 235);
+        g_cMuted = RGB(165, 165, 178); g_cLine = RGB(72, 72, 72);
+    } else {
+        g_cBack = RGB(255, 255, 255); g_cEdit = RGB(255, 255, 255); g_cText = RGB(27, 27, 47);
+        g_cMuted = RGB(96, 96, 122); g_cLine = RGB(221, 223, 234);
+    }
     if (g_brBack) DeleteObject(g_brBack);
     if (g_brEdit) DeleteObject(g_brEdit);
-    g_brBack = CreateSolidBrush(DARK_BACK);
-    g_brEdit = CreateSolidBrush(DARK_EDIT);
+    g_brBack = CreateSolidBrush(g_cBack);
+    g_brEdit = CreateSolidBrush(g_cEdit);
 
     const wchar_t* push = g_dark ? L"DarkMode_Explorer" : nullptr;
     const wchar_t* field = g_dark ? L"DarkMode_CFD" : nullptr;
-    for (int id : std::initializer_list<int>{ IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_EDITB, IDC_REMOVE, IDC_UP, IDC_DOWN,
-                                              IDC_IMPORT, IDC_APPLY, IDOK, IDCANCEL, IDC_HKCLEAR })
+    for (int id : std::initializer_list<int>{ IDC_ADDF, IDC_ADDS, IDC_ADDSEP, IDC_REMOVE, IDC_UP, IDC_DOWN,
+                                              IDC_IMPORT, IDC_BROWSEB, IDC_APPLY, IDOK, IDCANCEL, IDC_HKCLEAR })
         SetWindowTheme(GetDlgItem(g_hw, id), push, nullptr);
-    // Check boxes and group boxes: classic drawing in dark mode, so WM_CTLCOLORSTATIC can set the text color.
-    for (int id : { IDC_GROUP, IDC_GROUP2, IDC_GROUP3, IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_EN_EXPL, IDC_EN_TC,
-                    IDC_EN_DLG, IDC_OUTSIDE, IDC_PASTE, IDC_ADMIN, IDC_STARTUP }) {
+    // Check boxes: classic drawing in dark mode, so WM_CTLCOLORBTN can set the text color.
+    for (int id : { IDC_CTRL, IDC_ALT, IDC_SHIFT, IDC_WIN, IDC_EN_EXPL, IDC_EN_TC, IDC_EN_DLG, IDC_OUTSIDE, IDC_PASTE,
+                    IDC_ADMIN, IDC_STARTUP }) {
         if (g_dark) SetWindowTheme(GetDlgItem(g_hw, id), L"", L"");
         else SetWindowTheme(GetDlgItem(g_hw, id), nullptr, nullptr);
     }
-    for (int id : { IDC_BTNCOMBO, IDC_EXCL, IDC_HOTKEY })
+    for (int id : { IDC_BTNCOMBO, IDC_EXCL, IDC_HOTKEY, IDC_I_NAME, IDC_I_PATH, IDC_SPECCB })
         SetWindowTheme(GetDlgItem(g_hw, id), field, nullptr);
     SetWindowTheme(g_tree, g_dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-    TreeView_SetBkColor(g_tree, g_dark ? DARK_EDIT : (COLORREF)-1);
-    TreeView_SetTextColor(g_tree, g_dark ? DARK_TEXT : (COLORREF)-1);
-    TreeView_SetLineColor(g_tree, g_dark ? RGB(110, 110, 110) : (COLORREF)-1);
+    TreeView_SetBkColor(g_tree, g_cEdit);
+    TreeView_SetTextColor(g_tree, g_cText);
     RedrawWindow(g_hw, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
@@ -746,6 +1015,8 @@ void SettingsRefresh() {
     TreeView_DeleteAllItems(g_tree);
     FillTree(nullptr, g_cfg.menu);
     LoadControls();
+    TreeView_SelectItem(g_tree, TreeView_GetRoot(g_tree));
+    UpdateInspector();
 }
 
 // ------------------------------------------------------------------ "Add current folder" / "Remove current folder"
@@ -857,35 +1128,65 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         g_dpi = GetDpiForWindow(hwnd);
         CreateControls();
         ApplyFont();
-        Layout();
         ApplyTheme();
+        ShowTab(0);
         return 0;
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) Layout();
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO* mm = (MINMAXINFO*)lp;
-        mm->ptMinTrackSize.x = S(620);
-        mm->ptMinTrackSize.y = S(640);
+        mm->ptMinTrackSize.x = S(720);
+        mm->ptMinTrackSize.y = S(580);
         return 0;
     }
     case WM_ERASEBKGND:
-        if (g_dark) {
+        if (g_brBack) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             FillRect((HDC)wp, &rc, g_brBack);
             return 1;
         }
         break;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HPEN pen = CreatePen(PS_SOLID, 1, g_cLine);
+        HGDIOBJ op = SelectObject(dc, pen);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        MoveToEx(dc, 0, TabBarH(), nullptr);
+        LineTo(dc, rc.right, TabBarH());
+        MoveToEx(dc, 0, rc.bottom - FooterH(), nullptr);
+        LineTo(dc, rc.right, rc.bottom - FooterH());
+        for (const RECT& r : g_cards) RoundRect(dc, r.left, r.top, r.right, r.bottom, S(12), S(12));
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT* dis = (const DRAWITEMSTRUCT*)lp;
+        if (dis->CtlID == IDC_PREVIEW) { DrawPreview(dis); return TRUE; }
+        if (dis->CtlID >= IDC_TAB0 && dis->CtlID <= IDC_TAB2) { DrawTab(dis); return TRUE; }
+        break;
+    }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        if (g_dark) {
+        if (g_brBack) {
             HDC dc = (HDC)wp;
+            HWND c = (HWND)lp;
+            int id = GetDlgCtrlID(c);
             bool field = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX;
-            SetTextColor(dc, DARK_TEXT);
-            SetBkColor(dc, field ? DARK_EDIT : DARK_BACK);
+            bool muted = !IsWindowEnabled(c) ||
+                         id == IDC_HKHINT || id == IDC_TIP || id == IDC_I_NAMEL || id == IDC_I_PATHL ||
+                         id == IDC_I_SPECL || id == IDC_EXCLLBL || id == IDC_BTNLBL || id == IDC_HKLBL;
+            SetTextColor(dc, muted ? g_cMuted : g_cText);
+            SetBkColor(dc, field ? g_cEdit : g_cBack);
             return (LRESULT)(field ? g_brEdit : g_brBack);
         }
         break;
@@ -900,6 +1201,14 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     }
     case WM_COMMAND:
         switch (LOWORD(wp)) {
+        case IDC_TAB0: case IDC_TAB1: case IDC_TAB2: ShowTab(LOWORD(wp) - IDC_TAB0); break;
+        case IDC_I_NAME: case IDC_I_PATH:
+            if (HIWORD(wp) == EN_CHANGE) OnInspEdit(LOWORD(wp));
+            break;
+        case IDC_SPECCB:
+            if (HIWORD(wp) == CBN_SELCHANGE) InspSpecial();
+            break;
+        case IDC_BROWSEB: InspBrowse(); break;
         case IDC_ADDF: DoAddFolder(); break;
         case IDC_ADDS: DoAddSubmenu(); break;
         case IDC_ADDSEP: DoAddSep(); break;
@@ -933,6 +1242,10 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         }
         case TVN_DELETEITEMW:
             delete (ND*)((NMTREEVIEWW*)lp)->itemOld.lParam;
+            PreviewInvalidate();
+            break;
+        case TVN_SELCHANGEDW:
+            UpdateInspector();
             break;
         case NM_DBLCLK: {
             HTREEITEM sel = TreeView_GetSelection(g_tree);
@@ -963,6 +1276,7 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
     case WM_DESTROY:
         if (g_font) { DeleteObject(g_font); g_font = nullptr; }
+        if (g_fontBold) { DeleteObject(g_fontBold); g_fontBold = nullptr; }
         if (g_brBack) { DeleteObject(g_brBack); g_brBack = nullptr; }
         if (g_brEdit) { DeleteObject(g_brEdit); g_brEdit = nullptr; }
         g_hw = g_tree = nullptr;
@@ -986,7 +1300,7 @@ void SettingsShow() {
         wc.lpfnWndProc = SettingsProc;
         wc.hInstance = hi;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
         wc.lpszClassName = L"HotlineDirectorySettings";
         wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(IDI_APP));
         wc.hIconSm = wc.hIcon;
@@ -994,7 +1308,7 @@ void SettingsShow() {
         reg = true;
     }
     int dpi = GetDpiForSystem();
-    int w = MulDiv(700, dpi, 96), h = MulDiv(760, dpi, 96);
+    int w = MulDiv(880, dpi, 96), h = MulDiv(700, dpi, 96);
     HWND hw = CreateWindowExW(WS_EX_CONTROLPARENT, L"HotlineDirectorySettings", L"Hotline Directory - Settings",
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                               nullptr, nullptr, hi, nullptr);

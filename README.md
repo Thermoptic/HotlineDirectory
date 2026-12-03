@@ -60,6 +60,7 @@ and we respect you from a safe distance.
 - **Optional keyboard hotkey**: A global hotkey that shows the menu for the active window, off by default. Settings warns you if you pick Ctrl+D, which Explorer uses to delete things.
 - **Tray icon**: Left-click shows the menu, right-click offers Settings, Pause and Exit. It reappears by itself after Explorer restarts.
 - **Pause**: Switch the trigger off temporarily without quitting the program.
+- **Tabbed Settings**: A light, tidy window with Menu, Trigger and Behavior tabs. On the Menu tab you select an item and edit its name and path in an inspector panel, while a live preview shows what the real menu will look like.
 - **Tree editor**: Edit the whole menu as a tree in a resizable Settings window. Add folders, submenus and separators, edit, remove, and move items up or down.
 - **Drag and drop reordering**: Drag items to reorder them or move them in and out of submenus, with a clear insertion mark.
 - **Folder browser**: Pick folders with the standard Windows folder dialog instead of typing paths by hand.
